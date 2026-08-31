@@ -1,0 +1,1 @@
+ALTER TABLE "workflow_runs" ADD COLUMN "pending_resume_payload" jsonb;
