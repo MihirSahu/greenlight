@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "thresholds": {
+    "maxWordErrorRate": 0.2,
+    "maxWordTimingErrorMs": 500,
+    "spanIouThreshold": 0.5,
+    "minSelectionRecall": 0.7
+  },
+  "scenarios": [
+    {
+      "id": "centered-speaker",
+      "referenceTranscript": "fixtures/centered-speaker/reference-transcript.json",
+      "actualTranscript": "fixtures/centered-speaker/actual-transcript.json",
+      "referenceCandidates": "fixtures/centered-speaker/reference-candidates.json",
+      "actualCandidates": "fixtures/centered-speaker/actual-candidates.json",
+      "finalProbes": ["fixtures/centered-speaker/final-01.ffprobe.json"],
+      "loudnessReports": ["fixtures/centered-speaker/final-01.loudness.json"],
+      "captions": [
+        {
+          "path": "fixtures/centered-speaker/final-01.ass",
+          "durationMs": 42000
+        }
+      ]
+    },
+    {
+      "id": "multiple-speakers",
+      "referenceTranscript": "fixtures/multiple-speakers/reference-transcript.json",
+      "actualTranscript": "fixtures/multiple-speakers/actual-transcript.json",
+      "referenceCandidates": "fixtures/multiple-speakers/reference-candidates.json",
+      "actualCandidates": "fixtures/multiple-speakers/actual-candidates.json",
+      "finalProbes": ["fixtures/multiple-speakers/final-01.ffprobe.json"],
+      "loudnessReports": ["fixtures/multiple-speakers/final-01.loudness.json"],
+      "captions": [
+        {
+          "path": "fixtures/multiple-speakers/final-01.ass",
+          "durationMs": 42000
+        }
+      ]
+    },
+    {
+      "id": "camera-cuts",
+      "referenceTranscript": "fixtures/camera-cuts/reference-transcript.json",
+      "actualTranscript": "fixtures/camera-cuts/actual-transcript.json",
+      "referenceCandidates": "fixtures/camera-cuts/reference-candidates.json",
+      "actualCandidates": "fixtures/camera-cuts/actual-candidates.json",
+      "finalProbes": ["fixtures/camera-cuts/final-01.ffprobe.json"],
+      "loudnessReports": ["fixtures/camera-cuts/final-01.loudness.json"],
+      "captions": [
+        { "path": "fixtures/camera-cuts/final-01.ass", "durationMs": 42000 }
+      ]
+    },
+    {
+      "id": "gameplay-speaker",
+      "referenceTranscript": "fixtures/gameplay-speaker/reference-transcript.json",
+      "actualTranscript": "fixtures/gameplay-speaker/actual-transcript.json",
+      "referenceCandidates": "fixtures/gameplay-speaker/reference-candidates.json",
+      "actualCandidates": "fixtures/gameplay-speaker/actual-candidates.json",
+      "finalProbes": ["fixtures/gameplay-speaker/final-01.ffprobe.json"],
+      "loudnessReports": ["fixtures/gameplay-speaker/final-01.loudness.json"],
+      "captions": [
+        {
+          "path": "fixtures/gameplay-speaker/final-01.ass",
+          "durationMs": 42000
+        }
+      ]
+    },
+    {
+      "id": "variable-frame-rate",
+      "referenceTranscript": "fixtures/variable-frame-rate/reference-transcript.json",
+      "actualTranscript": "fixtures/variable-frame-rate/actual-transcript.json",
+      "referenceCandidates": "fixtures/variable-frame-rate/reference-candidates.json",
+      "actualCandidates": "fixtures/variable-frame-rate/actual-candidates.json",
+      "finalProbes": ["fixtures/variable-frame-rate/final-01.ffprobe.json"],
+      "loudnessReports": [
+        "fixtures/variable-frame-rate/final-01.loudness.json"
+      ],
+      "captions": [
+        {
+          "path": "fixtures/variable-frame-rate/final-01.ass",
+          "durationMs": 42000
+        }
+      ]
+    },
+    {
+      "id": "noisy-audio",
+      "referenceTranscript": "fixtures/noisy-audio/reference-transcript.json",
+      "actualTranscript": "fixtures/noisy-audio/actual-transcript.json",
+      "referenceCandidates": "fixtures/noisy-audio/reference-candidates.json",
+      "actualCandidates": "fixtures/noisy-audio/actual-candidates.json",
+      "finalProbes": ["fixtures/noisy-audio/final-01.ffprobe.json"],
+      "loudnessReports": ["fixtures/noisy-audio/final-01.loudness.json"],
+      "captions": [
+        { "path": "fixtures/noisy-audio/final-01.ass", "durationMs": 42000 }
+      ]
+    },
+    {
+      "id": "silence-rapid-speech",
+      "referenceTranscript": "fixtures/silence-rapid-speech/reference-transcript.json",
+      "actualTranscript": "fixtures/silence-rapid-speech/actual-transcript.json",
+      "referenceCandidates": "fixtures/silence-rapid-speech/reference-candidates.json",
+      "actualCandidates": "fixtures/silence-rapid-speech/actual-candidates.json",
+      "finalProbes": ["fixtures/silence-rapid-speech/final-01.ffprobe.json"],
+      "loudnessReports": [
+        "fixtures/silence-rapid-speech/final-01.loudness.json"
+      ],
+      "captions": [
+        {
+          "path": "fixtures/silence-rapid-speech/final-01.ass",
+          "durationMs": 42000
+        }
+      ]
+    }
+  ]
+}
