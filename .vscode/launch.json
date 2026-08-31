@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Workflow service",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "greenlight_workflow.dev",
+      "console": "integratedTerminal",
+      "envFile": "${workspaceFolder}/.env"
+    }
+  ]
+}

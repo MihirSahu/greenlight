@@ -1,0 +1,6 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.testing.pytestArgs": ["services/workflow/tests"],
+  "python.testing.pytestEnabled": true,
+  "typescript.tsdk": "node_modules/typescript/lib"
+}

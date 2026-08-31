@@ -1,0 +1,64 @@
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+token.json
+
+# JavaScript
+node_modules/
+.pnpm-store/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+pnpm-debug.log*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Runtime artifacts and media
+/sources/
+/work/
+/output/
+/artifacts/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.aac
+*.ogg
+
+# Local database and logs
+*.db
+*.sqlite*
+*.log
+
+# Editors and operating systems
+.idea/
+.DS_Store
+Thumbs.db
+# Local golden-media fixtures and reports
+/services/workflow/evaluations/fixtures/
+/services/workflow/evaluations/manifest.local.json
+/services/workflow/evaluations/*.report.json
+
+# Deployment secrets are created locally and mounted as files by Compose.
+/secrets/*
+!/secrets/README.md

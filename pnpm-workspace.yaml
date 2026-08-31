@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+  - tooling/*
+
+confirmModulesPurge: false
+packageImportMethod: copy
+allowBuilds:
+  esbuild: true

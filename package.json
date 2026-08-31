@@ -1,0 +1,26 @@
+{
+  "name": "greenlight",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.19.0",
+  "engines": {
+    "node": ">=22.12 <25"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @greenlight/web dev",
+    "dev:workflow": "pnpm --filter @greenlight/workflow-bridge dev",
+    "build": "pnpm -r build",
+    "check": "pnpm -r check",
+    "test": "pnpm -r test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "pnpm --filter @greenlight/database db:generate",
+    "db:migrate": "pnpm --filter @greenlight/database db:migrate",
+    "db:check": "pnpm --filter @greenlight/database db:check",
+    "eval:golden": ".venv\\Scripts\\python.exe -m greenlight_workflow.evaluation"
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2"
+  }
+}
