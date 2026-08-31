@@ -1,0 +1,156 @@
+name: greenlight
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greenlight
+      POSTGRES_USER: greenlight
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U greenlight -d greenlight"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: migrator
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets:
+      - database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  workflow:
+    build:
+      context: .
+      dockerfile: services/workflow/Dockerfile
+      target: cpu
+    restart: unless-stopped
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      WORKFLOW_SERVICE_TOKEN_FILE: /run/secrets/workflow_service_token
+      OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+      YOUTUBE_CLIENT_SECRET_FILE: /run/secrets/youtube_client_secret
+      YOUTUBE_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/youtube_encryption_key
+      WORKFLOW_HOST: 0.0.0.0
+      WORKFLOW_PORT: 8000
+      WORKFLOW_LOG_LEVEL: ${WORKFLOW_LOG_LEVEL:-INFO}
+      SOURCE_ROOT: /data/sources
+      WORK_ROOT: /data/work
+      OUTPUT_ROOT: /data/output
+      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      OPENAI_API_KEY: ""
+      SELECTION_MODEL: ${SELECTION_MODEL:-gpt-5.6-luna}
+      FRAMING_MODE: ${FRAMING_MODE:-center_crop}
+      MEDIAPIPE_FACE_DETECTOR_MODEL: ${MEDIAPIPE_FACE_DETECTOR_MODEL:-}
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ""
+      YOUTUBE_CREDENTIAL_ENCRYPTION_KEY: ""
+      YOUTUBE_OAUTH_REDIRECT_URI: http://127.0.0.1:${WEB_PORT:-3000}/api/youtube/oauth/callback
+      ARTIFACT_CLEANUP_ENABLED: ${ARTIFACT_CLEANUP_ENABLED:-false}
+      ARTIFACT_RETENTION_DAYS: ${ARTIFACT_RETENTION_DAYS:-30}
+      ARTIFACT_CLEANUP_BATCH_SIZE: ${ARTIFACT_CLEANUP_BATCH_SIZE:-100}
+      HF_HOME: /models/huggingface
+    secrets:
+      - database_url
+      - workflow_service_token
+      - openai_api_key
+      - youtube_client_secret
+      - youtube_encryption_key
+    volumes:
+      - type: bind
+        source: ${SOURCE_ROOT:?Set SOURCE_ROOT to the owned-media folder}
+        target: /data/sources
+        read_only: true
+      - work-data:/data/work
+      - output-data:/data/output
+      - model-cache:/models
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 45s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      WORKFLOW_SERVICE_URL: http://workflow:8000
+      WORKFLOW_SERVICE_TOKEN_FILE: /run/secrets/workflow_service_token
+      WORK_ROOT: /data/work
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+    secrets:
+      - database_url
+      - workflow_service_token
+    volumes:
+      - work-data:/data/work:ro
+    ports:
+      - 127.0.0.1:${WEB_PORT:-3000}:3000
+    depends_on:
+      workflow:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:
+  work-data:
+  output-data:
+  model-cache:
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  database_url:
+    file: ./secrets/database_url.txt
+  workflow_service_token:
+    file: ./secrets/workflow_service_token.txt
+  openai_api_key:
+    file: ./secrets/openai_api_key.txt
+  youtube_client_secret:
+    file: ./secrets/youtube_client_secret.txt
+  youtube_encryption_key:
+    file: ./secrets/youtube_encryption_key.txt

@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1.7
+FROM python:3.12-slim-bookworm AS cpu-base
+ENV PYTHONUNBUFFERED=1
+ENV PATH=/opt/venv/bin:$PATH
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ffmpeg libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m venv /opt/venv
+WORKDIR /app
+COPY services/workflow/pyproject.toml services/workflow/pyproject.toml
+COPY services/workflow/src services/workflow/src
+RUN pip install --no-cache-dir ./services/workflow
+RUN groupadd --system --gid 1001 greenlight \
+    && useradd --system --uid 1001 --gid greenlight greenlight \
+    && mkdir -p /data/work /data/output /models \
+    && chown -R greenlight:greenlight /data/work /data/output /models
+
+FROM cpu-base AS cpu
+USER greenlight
+EXPOSE 8000
+CMD ["uvicorn", "greenlight_workflow.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+
+FROM nvidia/cuda:12.8.0-cudnn-runtime-ubuntu24.04 AS gpu-base
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV PATH=/opt/venv/bin:$PATH
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3.12 python3.12-venv ffmpeg libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3.12 -m venv /opt/venv
+WORKDIR /app
+COPY services/workflow/pyproject.toml services/workflow/pyproject.toml
+COPY services/workflow/src services/workflow/src
+RUN pip install --no-cache-dir ./services/workflow
+RUN groupadd --system --gid 1001 greenlight \
+    && useradd --system --uid 1001 --gid greenlight greenlight \
+    && mkdir -p /data/work /data/output /models \
+    && chown -R greenlight:greenlight /data/work /data/output /models
+
+FROM gpu-base AS gpu
+USER greenlight
+EXPOSE 8000
+CMD ["uvicorn", "greenlight_workflow.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
