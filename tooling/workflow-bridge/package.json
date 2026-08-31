@@ -1,0 +1,11 @@
+{
+  "name": "@greenlight/workflow-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "..\\..\\.venv\\Scripts\\python.exe -m greenlight_workflow.dev",
+    "build": "..\\..\\.venv\\Scripts\\python.exe -m compileall -q ../../services/workflow/src",
+    "check": "..\\..\\.venv\\Scripts\\python.exe -m ruff check ../../services/workflow/src ../../services/workflow/tests && ..\\..\\.venv\\Scripts\\python.exe -m mypy ../../services/workflow/src",
+    "test": "..\\..\\.venv\\Scripts\\python.exe -m pytest ../../services/workflow/tests"
+  }
+}
