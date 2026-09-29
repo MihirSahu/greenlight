@@ -230,9 +230,33 @@ export async function getReviewRun(runId: string): Promise<ReviewRun> {
   };
 }
 
+export async function getSceneMetadataCandidate(candidateId: string) {
+  const [candidate] = await database.db
+    .select({
+      id: clipCandidates.id,
+      hook: clipCandidates.hook,
+      transcriptExcerpt: clipCandidates.transcriptExcerpt,
+      topicalTags: clipCandidates.topicalTags,
+      publicationMetadata: clipCandidates.publicationMetadata,
+      publicationMetadataRevision: clipCandidates.publicationMetadataRevision,
+      reviewRevision: clipCandidates.reviewRevision,
+      reviewStatus: clipCandidates.reviewStatus,
+      runStatus: workflowRuns.status,
+      sourcePath: sources.originalPath,
+    })
+    .from(clipCandidates)
+    .innerJoin(workflowRuns, eq(workflowRuns.id, clipCandidates.workflowRunId))
+    .innerJoin(sources, eq(sources.id, clipCandidates.sourceId))
+    .where(eq(clipCandidates.id, candidateId))
+    .limit(1);
+  if (!candidate) throw new ReviewNotFoundError("Review candidate not found");
+  return candidate;
+}
+
 export async function updateCandidateReview(
   candidateId: string,
   action: CandidateReviewAction,
+  generatedForReviewRevision?: number,
 ): Promise<{
   reviewStatus: "pending" | "approved" | "rejected";
   reviewRevision: number;
@@ -277,6 +301,16 @@ export async function updateCandidateReview(
       );
     }
 
+    if (
+      generatedForReviewRevision !== undefined &&
+      (current.reviewStatus !== "pending" ||
+        current.reviewRevision !== generatedForReviewRevision)
+    ) {
+      throw new ReviewConflictError(
+        "Review decision changed while generating the description",
+      );
+    }
+
     if (action.action === "save_metadata") {
       if (action.expectedMetadataRevision !== current.metadataRevision) {
         throw new ReviewConflictError(
@@ -300,7 +334,9 @@ export async function updateCandidateReview(
       await appendReviewEvent(
         transaction,
         current,
-        "publication_metadata_edited",
+        generatedForReviewRevision === undefined
+          ? "publication_metadata_edited"
+          : "publication_metadata_generated",
         {
           publicationMetadataRevision: updated!.publicationMetadataRevision,
         },

@@ -1,14 +1,14 @@
 import { SettingsForm } from "@/components/settings-form";
 import { ArtifactRetentionControl } from "@/components/artifact-retention-control";
 import { PageHeader } from "@/components/dashboard-primitives";
-import { getProcessingConfiguration } from "@/lib/settings-repository";
+import { getProcessingConfigurationWithDefaults } from "@/lib/settings-repository";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   let settings;
   try {
-    settings = await getProcessingConfiguration();
+    settings = await getProcessingConfigurationWithDefaults();
   } catch (error) {
     return (
       <main className="min-h-[calc(100vh-88px)]">
@@ -21,7 +21,7 @@ export default async function SettingsPage() {
       </main>
     );
   }
-  const { revision, configuration } = settings;
+  const { revision, configuration, defaultLocalModel } = settings;
 
   return (
     <main className="min-h-[calc(100vh-88px)]">
@@ -30,6 +30,7 @@ export default async function SettingsPage() {
         title="Settings"
       />
       <SettingsForm
+        defaultLocalModel={defaultLocalModel}
         initialConfiguration={configuration}
         initialRevision={revision}
       />

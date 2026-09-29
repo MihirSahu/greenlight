@@ -13,18 +13,14 @@ import {
 import { SectionLabel } from "@/components/dashboard-primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-
-const sections = [
-  "Transcription",
-  "Analysis & volume",
-  "Preview & captions",
-  "Publishing",
-];
+import { localTranscriptionModel } from "@/lib/processing-configuration";
 
 export function SettingsForm({
+  defaultLocalModel,
   initialRevision,
   initialConfiguration,
 }: {
+  defaultLocalModel: string;
   initialRevision: number;
   initialConfiguration: ProcessingConfiguration;
 }) {
@@ -32,6 +28,9 @@ export function SettingsForm({
   const router = useRouter();
   const [revision, setRevision] = useState(initialRevision);
   const [configuration, setConfiguration] = useState(initialConfiguration);
+  const [localModel, setLocalModel] = useState(() =>
+    localTranscriptionModel(initialConfiguration, defaultLocalModel),
+  );
   const [saved, setSaved] = useState(false);
   const mutation = useMutation({
     mutationFn: async () => {
@@ -99,44 +98,79 @@ export function SettingsForm({
 
   return (
     <form
-      className="flex flex-col gap-7 px-5 pb-10 pt-7 md:px-12 lg:flex-row"
+      className="flex flex-col gap-7 px-5 pb-10 pt-7 md:px-12"
       onSubmit={(event) => {
         event.preventDefault();
         mutation.mutate();
       }}
     >
       <fieldset className="contents" disabled={mutation.isPending}>
-        <nav className="flex shrink-0 gap-1 overflow-x-auto lg:w-[220px] lg:flex-col">
-          {sections.map((section, index) => (
-            <a
-              className={
-                index === 0
-                  ? "shrink-0 rounded-r border-l-[3px] border-[#5f82ff] bg-[#141720] px-3.5 py-3 text-[13px] font-bold text-white"
-                  : "shrink-0 px-3.5 py-3 text-[13px] font-bold text-[#9aa1ae] hover:text-white"
-              }
-              href={`#${section.toLowerCase().replaceAll(" ", "-").replace("&", "and")}`}
-              key={section}
-            >
-              {section}
-            </a>
-          ))}
-        </nav>
-
-        <div className="grid min-w-0 flex-1 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="grid w-full min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="flex min-w-0 flex-col gap-[18px]">
             <SettingsCard
               description="Speech recognition and timestamp generation."
               id="transcription"
               title="Transcription"
             >
-              <Row hint="Quality and compute tradeoff" label="Whisper model">
-                <Input
-                  onChange={(event) =>
-                    setTranscription("model", event.target.value)
-                  }
-                  value={configuration.transcription.model}
-                />
+              <Row
+                hint="Where speech recognition runs"
+                label="Transcription provider"
+              >
+                <select
+                  className={selectClass}
+                  onChange={(event) => {
+                    const provider = event.target.value as
+                      "faster-whisper" | "openai";
+                    setConfiguration((current) => ({
+                      ...current,
+                      transcription: {
+                        ...current.transcription,
+                        provider,
+                        model: provider === "openai" ? "whisper-1" : localModel,
+                        localModel:
+                          current.transcription.provider === "faster-whisper" &&
+                          current.transcription.model.trim()
+                            ? current.transcription.model
+                            : localModel,
+                      },
+                    }));
+                  }}
+                  value={configuration.transcription.provider}
+                >
+                  <option value="faster-whisper">Local · faster-whisper</option>
+                  <option value="openai">OpenAI · Whisper API</option>
+                </select>
               </Row>
+              {configuration.transcription.provider === "openai" ? (
+                <div className="border-b border-[#2b303b] px-[22px] py-4 text-sm text-[#aab1bf]">
+                  Uses whisper-1 with word timestamps. Audio is sent to OpenAI
+                  using the same API key as clip analysis. Transcription is
+                  billed separately from clip analysis.
+                </div>
+              ) : (
+                <Row
+                  hint="Quality and compute tradeoff"
+                  label="Local Whisper model"
+                >
+                  <Input
+                    onChange={(event) => {
+                      const model = event.target.value;
+                      if (model.trim()) setLocalModel(model);
+                      setConfiguration((current) => ({
+                        ...current,
+                        transcription: {
+                          ...current.transcription,
+                          model,
+                          localModel: model.trim()
+                            ? model
+                            : current.transcription.localModel,
+                        },
+                      }));
+                    }}
+                    value={configuration.transcription.model}
+                  />
+                </Row>
+              )}
               <Row hint="Blank means automatic detection" label="Language">
                 <Input
                   onChange={(event) =>
@@ -149,38 +183,42 @@ export function SettingsForm({
                   value={configuration.transcription.language ?? ""}
                 />
               </Row>
-              <Row hint="Auto, CPU, or CUDA" label="Compute device">
-                <select
-                  className={selectClass}
-                  onChange={(event) =>
-                    setTranscription(
-                      "device",
-                      event.target.value as "auto" | "cpu" | "cuda",
-                    )
-                  }
-                  value={configuration.transcription.device}
-                >
-                  <option value="auto">Auto</option>
-                  <option value="cpu">CPU</option>
-                  <option value="cuda">CUDA</option>
-                </select>
-              </Row>
-              <Row hint="Inference precision" label="Compute type">
-                <Input
-                  onChange={(event) =>
-                    setTranscription("computeType", event.target.value)
-                  }
-                  value={configuration.transcription.computeType}
-                />
-              </Row>
-              <Row hint="Accuracy and latency tradeoff" label="Beam size">
-                <NumberInput
-                  max={20}
-                  min={1}
-                  onChange={(value) => setTranscription("beamSize", value)}
-                  value={configuration.transcription.beamSize}
-                />
-              </Row>
+              {configuration.transcription.provider === "faster-whisper" ? (
+                <>
+                  <Row hint="Auto, CPU, or CUDA" label="Compute device">
+                    <select
+                      className={selectClass}
+                      onChange={(event) =>
+                        setTranscription(
+                          "device",
+                          event.target.value as "auto" | "cpu" | "cuda",
+                        )
+                      }
+                      value={configuration.transcription.device}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="cpu">CPU</option>
+                      <option value="cuda">CUDA</option>
+                    </select>
+                  </Row>
+                  <Row hint="Inference precision" label="Compute type">
+                    <Input
+                      onChange={(event) =>
+                        setTranscription("computeType", event.target.value)
+                      }
+                      value={configuration.transcription.computeType}
+                    />
+                  </Row>
+                  <Row hint="Accuracy and latency tradeoff" label="Beam size">
+                    <NumberInput
+                      max={20}
+                      min={1}
+                      onChange={(value) => setTranscription("beamSize", value)}
+                      value={configuration.transcription.beamSize}
+                    />
+                  </Row>
+                </>
+              ) : null}
             </SettingsCard>
 
             <SettingsCard
@@ -231,7 +269,7 @@ export function SettingsForm({
                   label="Maximum duration (ms)"
                   min={1_001}
                   onChange={(value) => setSelection("maxDurationMs", value)}
-                  step={1_000}
+                  step={1}
                   value={configuration.selection.maxDurationMs}
                 />
               </div>

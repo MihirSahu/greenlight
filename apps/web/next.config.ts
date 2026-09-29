@@ -2,11 +2,19 @@ import type { NextConfig } from "next";
 import { config } from "dotenv";
 import { resolve } from "node:path";
 
-config({ path: resolve(process.cwd(), "../../.env"), quiet: true });
+import { resolveConfiguredWorkRoot } from "./src/lib/work-root-config";
+
+const repositoryRoot = resolve(process.cwd(), "../..");
+config({ path: resolve(repositoryRoot, ".env"), quiet: true });
+
+process.env.WORK_ROOT = resolveConfiguredWorkRoot(
+  repositoryRoot,
+  process.env.WORK_ROOT,
+);
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  outputFileTracingRoot: resolve(process.cwd(), "../.."),
+  outputFileTracingRoot: repositoryRoot,
   poweredByHeader: false,
   transpilePackages: ["@greenlight/contracts", "@greenlight/database"],
 };

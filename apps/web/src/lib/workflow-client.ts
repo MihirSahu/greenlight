@@ -1,5 +1,7 @@
 import "server-only";
 
+import { z } from "zod";
+
 import {
   analyticsSyncResponseSchema,
   artifactCleanupResponseSchema,
@@ -247,4 +249,22 @@ export async function completeYouTubeOAuth(
       body: JSON.stringify({ code, state }),
     }),
   );
+}
+
+export async function generateSceneMetadata(
+  videoName: string,
+  subtitles: string,
+) {
+  return z
+    .object({
+      title: z.string().trim().min(1).max(100),
+      description: z.string().trim().min(1).max(5_000),
+    })
+    .parse(
+      await request("/v1/scene-metadata", {
+        method: "POST",
+        body: JSON.stringify({ videoName, subtitles }),
+        signal: AbortSignal.timeout(150_000),
+      }),
+    );
 }

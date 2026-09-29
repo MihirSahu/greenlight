@@ -25,9 +25,10 @@ export async function getLatestConfigurationRevision(): Promise<number> {
   return snapshot.revision;
 }
 
-export async function getProcessingConfiguration(): Promise<{
+export async function getProcessingConfigurationWithDefaults(): Promise<{
   revision: number;
   configuration: ProcessingConfiguration;
+  defaultLocalModel: string;
 }> {
   const [[snapshot], defaults] = await Promise.all([
     database.db
@@ -49,7 +50,17 @@ export async function getProcessingConfiguration(): Promise<{
   return {
     revision: snapshot.revision,
     configuration: mergeProcessingConfiguration(defaults, values),
+    defaultLocalModel: defaults.transcription.model,
   };
+}
+
+export async function getProcessingConfiguration(): Promise<{
+  revision: number;
+  configuration: ProcessingConfiguration;
+}> {
+  const { revision, configuration } =
+    await getProcessingConfigurationWithDefaults();
+  return { revision, configuration };
 }
 
 export async function saveProcessingConfiguration(

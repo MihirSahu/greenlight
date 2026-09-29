@@ -11,7 +11,7 @@ const environmentSchema = z.object({
     .default("postgresql://greenlight:greenlight@127.0.0.1:5432/greenlight"),
   WORKFLOW_SERVICE_URL: z.url().default("http://127.0.0.1:8000"),
   WORKFLOW_SERVICE_TOKEN: z.string().default(""),
-  WORK_ROOT: z.string().min(1).default("C:/Media/greenlight/work"),
+  WORK_ROOT: z.string().min(1).default("./work"),
 });
 
 export const environment = environmentSchema.parse({

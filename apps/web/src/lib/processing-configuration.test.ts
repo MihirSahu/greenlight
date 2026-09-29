@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { ProcessingConfiguration } from "@greenlight/contracts";
 
-import { mergeProcessingConfiguration } from "./processing-configuration";
+import {
+  localTranscriptionModel,
+  mergeProcessingConfiguration,
+} from "./processing-configuration";
 
 const serviceDefaults: ProcessingConfiguration = {
   transcription: {
+    provider: "faster-whisper",
     model: "turbo",
     language: "en",
     device: "cuda",
@@ -52,5 +56,35 @@ describe("processing configuration merging", () => {
     });
 
     expect(configuration.transcription.audioStreamIndex).toBe(3);
+  });
+
+  it("loads older snapshots as local and honors the saved OpenAI provider", () => {
+    const legacy = mergeProcessingConfiguration(serviceDefaults, {
+      transcription: { model: "large-v3" },
+    });
+    expect(legacy.transcription.provider).toBe("faster-whisper");
+
+    const remote = mergeProcessingConfiguration(serviceDefaults, {
+      transcription: { provider: "openai", model: "whisper-1" },
+    });
+    expect(remote.transcription.provider).toBe("openai");
+    expect(remote.transcription.model).toBe("whisper-1");
+  });
+
+  it("restores the prior local model after OpenAI and falls back for older snapshots", () => {
+    const saved = mergeProcessingConfiguration(serviceDefaults, {
+      transcription: {
+        provider: "openai",
+        model: "whisper-1",
+        localModel: "small",
+      },
+    });
+    expect(localTranscriptionModel(saved, "turbo")).toBe("small");
+
+    const older = mergeProcessingConfiguration(serviceDefaults, {
+      transcription: { provider: "openai", model: "whisper-1" },
+    });
+    expect(localTranscriptionModel(older, "turbo")).toBe("turbo");
+    expect(localTranscriptionModel(serviceDefaults, "large-v3")).toBe("turbo");
   });
 });
