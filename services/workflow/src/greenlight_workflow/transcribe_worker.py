@@ -24,8 +24,7 @@ def transcribe(
         from faster_whisper import WhisperModel  # type: ignore[import-not-found,import-untyped]
     except (ImportError, OSError) as error:
         raise RuntimeError(
-            "faster-whisper could not load its native runtime. On Windows, install the "
-            "Microsoft Visual C++ Redistributable required by CTranslate2."
+            "faster-whisper could not load its native CTranslate2 runtime"
         ) from error
 
     model = WhisperModel(model_name, device=device, compute_type=compute_type)

@@ -52,7 +52,9 @@ class HealthResponse(APIModel):
 
 
 class TranscriptionConfigurationResponse(APIModel):
+    provider: Literal["faster-whisper", "openai"] = "faster-whisper"
     model: str
+    local_model: str | None = None
     language: str | None
     device: Literal["auto", "cpu", "cuda"]
     compute_type: str

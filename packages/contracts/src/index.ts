@@ -258,7 +258,9 @@ export const rejectRemainingRequestSchema = z.object({
 export const processingConfigurationSchema = z
   .object({
     transcription: z.object({
+      provider: z.enum(["faster-whisper", "openai"]).default("faster-whisper"),
       model: z.string().trim().min(1).max(100),
+      localModel: z.string().trim().min(1).max(100).nullable().optional(),
       language: z.string().trim().max(20).nullable(),
       device: z.enum(["auto", "cpu", "cuda"]),
       computeType: z.string().trim().min(1).max(50),
@@ -287,6 +289,16 @@ export const processingConfigurationSchema = z
     }),
   })
   .superRefine((value, context) => {
+    if (
+      value.transcription.provider === "openai" &&
+      value.transcription.model !== "whisper-1"
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "OpenAI transcription requires the whisper-1 model",
+        path: ["transcription", "model"],
+      });
+    }
     if (value.selection.chunkOverlapWords >= value.selection.chunkSizeWords) {
       context.addIssue({
         code: "custom",

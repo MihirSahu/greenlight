@@ -28,6 +28,7 @@ from .repository import (
     WorkflowRunRecord,
 )
 from .retention import ArtifactCleanupSummary, ArtifactRetentionService
+from .scene_metadata import SceneMetadataService
 from .selection import AnalysisRetryableError, AnalysisService
 from .workflow_errors import WorkflowDeferredError, WorkflowUserActionRequiredError
 
@@ -58,6 +59,7 @@ class WorkflowRuntime:
         self.publishing = PublishingService(settings, self.repository)
         self.analytics = AnalyticsService(self.repository, self.publishing.youtube)
         self.retention = ArtifactRetentionService(settings, self.repository)
+        self.scene_metadata = SceneMetadataService(settings)
         self.scanner = SourceScanner(settings, self.repository)
         self.registry = GraphRegistry()
         self.checkpoints = CheckpointManager(
@@ -164,7 +166,11 @@ class WorkflowRuntime:
         effective = deepcopy(dict(snapshot))
         section = effective.get("transcription")
         transcription = dict(section) if isinstance(section, Mapping) else {}
-        transcription.setdefault("model", self.settings.whisper_model)
+        transcription.setdefault("provider", "faster-whisper")
+        transcription.setdefault(
+            "model",
+            "whisper-1" if transcription["provider"] == "openai" else self.settings.whisper_model,
+        )
         transcription.setdefault("language", self.settings.whisper_language)
         transcription.setdefault("device", self.settings.whisper_device)
         transcription.setdefault("computeType", self.settings.whisper_compute_type)
@@ -198,6 +204,21 @@ class WorkflowRuntime:
         """Materialize a snapshot and reject settings the current runtime cannot execute."""
 
         effective = self.materialize_configuration(snapshot)
+        transcription = effective["transcription"]
+        if not isinstance(transcription["provider"], str) or transcription["provider"] not in {
+            "faster-whisper",
+            "openai",
+        }:
+            raise InvalidWorkflowConfigurationError("The transcription provider is invalid")
+        if transcription["provider"] == "openai":
+            if transcription["model"] != "whisper-1":
+                raise InvalidWorkflowConfigurationError(
+                    "OpenAI transcription requires the whisper-1 model"
+                )
+            if not self.settings.openai_api_key.get_secret_value():
+                raise InvalidWorkflowConfigurationError(
+                    "OpenAI transcription requires OPENAI_API_KEY on the workflow service"
+                )
         rendering = effective["rendering"]
         if (
             isinstance(rendering, Mapping)

@@ -58,6 +58,7 @@ from .runtime import (
     WorkflowOperationBusy,
     WorkflowRuntime,
 )
+from .scene_metadata import SceneMetadata, SceneMetadataError, SceneMetadataRequest
 from .youtube import (
     YouTubeConfigurationError,
     YouTubeCredentialError,
@@ -147,6 +148,19 @@ def create_app(
                 ),
             )
         return payload
+
+    @app.post(
+        "/v1/scene-metadata",
+        response_model=SceneMetadata,
+        dependencies=[Depends(require_internal_token)],
+    )
+    async def scene_metadata(
+        body: SceneMetadataRequest, runtime: RuntimeDependency
+    ) -> SceneMetadata:
+        try:
+            return await runtime.scene_metadata.generate(body)
+        except SceneMetadataError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
 
     @app.get(
         "/v1/configuration/defaults",

@@ -11,6 +11,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from psycopg import OperationalError
+from pydantic import SecretStr
 
 from greenlight_workflow.advisory_lock import AdvisoryLockConnectionLost
 from greenlight_workflow.config import Settings
@@ -173,11 +174,33 @@ def test_run_configuration_materializes_runtime_defaults_once() -> None:
     effective = runtime.materialize_configuration(snapshot)
 
     assert effective["transcription"]["model"] == "turbo"
+    assert effective["transcription"]["provider"] == "faster-whisper"
     assert effective["transcription"]["language"] == "en"
     assert effective["selection"]["model"] == "example"
     assert effective["selection"]["hardCeiling"] == 200
     assert effective["rendering"]["framingMode"] == "center_crop"
     assert "transcription" not in snapshot
+
+
+def test_openai_transcription_validation_and_immutable_provider() -> None:
+    runtime = WorkflowRuntime(Settings(workflow_executor_enabled=False, openai_api_key="test-key"))
+    snapshot: dict[str, Any] = {"transcription": {"provider": "openai"}}
+    effective = runtime.validate_configuration(snapshot)
+    assert effective["transcription"]["model"] == "whisper-1"
+    assert snapshot == {"transcription": {"provider": "openai"}}
+    snapshot["transcription"]["provider"] = "faster-whisper"
+    assert effective["transcription"]["provider"] == "openai"
+
+    with pytest.raises(InvalidWorkflowConfigurationError, match="whisper-1"):
+        runtime.validate_configuration(
+            {"transcription": {"provider": "openai", "model": "large-v3"}}
+        )
+    with pytest.raises(InvalidWorkflowConfigurationError, match="provider"):
+        runtime.validate_configuration({"transcription": {"provider": "unknown"}})
+
+    runtime.settings.openai_api_key = SecretStr("")
+    with pytest.raises(InvalidWorkflowConfigurationError, match="OPENAI_API_KEY"):
+        runtime.validate_configuration({"transcription": {"provider": "openai"}})
 
 
 @pytest.mark.asyncio
@@ -211,8 +234,7 @@ async def test_control_read_failure_reports_database_not_ready() -> None:
     assert runtime._checkpointer is None
     assert checkpoints.connect_calls == 0
     assert runtime.last_error == (
-        "PostgreSQL workflow control initialization failed: "
-        "workflow_controls is unavailable"
+        "PostgreSQL workflow control initialization failed: workflow_controls is unavailable"
     )
 
 

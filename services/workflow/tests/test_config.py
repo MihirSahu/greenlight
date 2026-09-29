@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from greenlight_workflow.config import (
+    REPOSITORY_ROOT,
     Settings,
     is_loopback_authority,
     is_loopback_origin,
@@ -46,6 +47,18 @@ def test_runtime_paths_must_be_distinct() -> None:
 def test_runtime_paths_must_not_be_nested() -> None:
     with pytest.raises(ValidationError, match="must not overlap"):
         Settings(source_root=Path("./media"), work_root=Path("./media/work"))
+
+
+def test_relative_runtime_paths_resolve_from_repository_root() -> None:
+    settings = Settings(
+        source_root=Path("./test-sources"),
+        work_root=Path("./test-work"),
+        output_root=Path("./test-output"),
+    )
+
+    assert settings.source_root == REPOSITORY_ROOT / "test-sources"
+    assert settings.work_root == REPOSITORY_ROOT / "test-work"
+    assert settings.output_root == REPOSITORY_ROOT / "test-output"
 
 
 def test_blank_whisper_language_enables_auto_detection() -> None:

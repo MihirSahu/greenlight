@@ -85,9 +85,9 @@ class Settings(BaseSettings):
     workflow_advisory_lock_key: int = Field(default=738_508_925)
     workflow_recursion_limit: int = Field(default=1_000, ge=100, le=10_000)
     langgraph_schema: str = "langgraph"
-    source_root: Path = Path("./sources")
-    work_root: Path = Path("./work")
-    output_root: Path = Path("./output")
+    source_root: Path = REPOSITORY_ROOT / "sources"
+    work_root: Path = REPOSITORY_ROOT / "work"
+    output_root: Path = REPOSITORY_ROOT / "output"
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
     whisper_model: str = "large-v3"
@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     whisper_beam_size: int = Field(default=5, ge=1, le=20)
     openai_api_key: SecretStr = SecretStr("")
     openai_api_key_file: Path | None = None
+    metadata_model: str = "gpt-5.6-luna"
     selection_model: str = "gpt-5.6-luna"
     selection_prompt_revision: str = "clip-selection-v1"
     selection_chunk_size_words: int = Field(default=1_200, ge=200, le=10_000)
@@ -162,6 +163,17 @@ class Settings(BaseSettings):
     def normalize_optional_model_path(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        if isinstance(value, (str, Path)):
+            path = Path(value).expanduser()
+            return path if path.is_absolute() else REPOSITORY_ROOT / path
+        return value
+
+    @field_validator("source_root", "work_root", "output_root", mode="before")
+    @classmethod
+    def resolve_runtime_path(cls, value: object) -> object:
+        if isinstance(value, (str, Path)):
+            path = Path(value).expanduser()
+            return path if path.is_absolute() else REPOSITORY_ROOT / path
         return value
 
     @field_validator(

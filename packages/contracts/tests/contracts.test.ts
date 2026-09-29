@@ -261,9 +261,36 @@ describe("workflow contracts", () => {
       },
     };
 
-    expect(processingConfigurationSchema.parse(configuration)).toEqual(
-      configuration,
-    );
+    const local = processingConfigurationSchema.parse(configuration);
+    expect(local.transcription.provider).toBe("faster-whisper");
+    expect(local.transcription.audioStreamIndex).toBe(2);
+    expect(
+      processingConfigurationSchema.parse({
+        ...configuration,
+        transcription: {
+          ...configuration.transcription,
+          provider: "openai",
+          model: "whisper-1",
+          localModel: "turbo",
+        },
+      }).transcription,
+    ).toMatchObject({
+      provider: "openai",
+      model: "whisper-1",
+      localModel: "turbo",
+    });
+    expect(() =>
+      processingConfigurationSchema.parse({
+        ...configuration,
+        transcription: { ...configuration.transcription, provider: "openai" },
+      }),
+    ).toThrow(/whisper-1/);
+    expect(() =>
+      processingConfigurationSchema.parse({
+        ...configuration,
+        transcription: { ...configuration.transcription, provider: "unknown" },
+      }),
+    ).toThrow();
     expect(() =>
       processingConfigurationSchema.parse({
         ...configuration,

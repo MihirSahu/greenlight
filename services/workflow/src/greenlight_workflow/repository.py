@@ -1674,7 +1674,7 @@ class WorkflowRepository:
                    SET status = CASE
                            WHEN pause_requested_at IS NOT NULL THEN 'paused'
                            ELSE 'runnable'
-                       END,
+                       END::workflow_status,
                        ready_at = CASE
                            WHEN pause_requested_at IS NOT NULL THEN NULL
                            ELSE COALESCE(ready_at, requested_at)
@@ -1765,7 +1765,7 @@ class WorkflowRepository:
                    SET status = CASE
                            WHEN pause_requested_at IS NOT NULL THEN 'paused'
                            ELSE 'runnable'
-                       END,
+                       END::workflow_status,
                        ready_at = CASE
                            WHEN pause_requested_at IS NOT NULL THEN NULL
                            ELSE now()

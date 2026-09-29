@@ -391,7 +391,7 @@ async def test_empty_token_is_allowed_for_every_loopback_representation() -> Non
     for host in ("127.0.0.2", "0:0:0:0:0:0:0:1"):
         runtime = FakeRuntime()
         app = create_app(
-            Settings(workflow_host=host),
+            Settings(workflow_host=host, workflow_service_token=""),
             cast(WorkflowRuntime, cast(Any, runtime)),
         )
 
@@ -543,8 +543,27 @@ async def test_configuration_defaults_reflect_workflow_runtime_settings() -> Non
 
     assert response.status_code == 200
     assert response.json()["transcription"]["model"] == "large-v3"
+    assert response.json()["transcription"]["provider"] == "faster-whisper"
     assert response.json()["selection"]["hardCeiling"] == 200
     assert response.json()["rendering"]["framingMode"] == "center_crop"
+
+
+@pytest.mark.asyncio
+async def test_configuration_validation_keeps_the_selected_transcription_provider() -> None:
+    runtime = FakeRuntime()
+    app = create_app(
+        Settings(workflow_service_token=""),
+        cast(WorkflowRuntime, cast(Any, runtime)),
+    )
+    configuration = runtime.materialize_configuration({})
+    configuration["transcription"].update(provider="openai", model="whisper-1", localModel="turbo")
+    async with app_client(app) as client:
+        response = await client.post("/v1/configuration/validate", json=configuration)
+    assert response.status_code == 200
+    assert response.json()["transcription"]["provider"] == "openai"
+    assert response.json()["transcription"]["localModel"] == "turbo"
+    assert runtime.validated_configuration is not None
+    assert runtime.validated_configuration["transcription"]["provider"] == "openai"
 
 
 @pytest.mark.asyncio
@@ -676,3 +695,38 @@ async def test_artifact_cleanup_defaults_to_a_non_destructive_preview() -> None:
     assert response.json()["dryRun"] is True
     assert response.json()["candidateFiles"] == 2
     assert response.json()["previewToken"] == "preview-token"
+
+
+@pytest.mark.asyncio
+async def test_scene_metadata_requires_auth_and_valid_inputs() -> None:
+    from unittest.mock import AsyncMock
+
+    from greenlight_workflow.scene_metadata import SceneMetadata, SceneMetadataError
+
+    runtime = FakeRuntime()
+    service = AsyncMock()
+    service.generate.return_value = SceneMetadata(
+        title="Live demo", description="The demo begins."
+    )
+    cast(Any, runtime).scene_metadata = service
+    app = create_app(
+        Settings(workflow_service_token="test-token"),
+        cast(WorkflowRuntime, cast(Any, runtime)),
+    )
+    headers = {"x-greenlight-token": "test-token"}
+    body = {"videoName": "Product Demo", "subtitles": "Open the queue."}
+    async with app_client(app) as client:
+        unauthorized = await client.post("/v1/scene-metadata", json=body)
+        invalid = await client.post(
+            "/v1/scene-metadata", headers=headers, json={**body, "subtitles": ""}
+        )
+        service.generate.assert_not_called()
+        valid = await client.post("/v1/scene-metadata", headers=headers, json=body)
+        service.generate.side_effect = SceneMetadataError("Generation unavailable")
+        failed = await client.post("/v1/scene-metadata", headers=headers, json=body)
+    assert unauthorized.status_code == 401
+    assert invalid.status_code == 422
+    assert valid.status_code == 200
+    assert valid.json()["title"] == "Live demo"
+    assert failed.status_code == 503
+    assert failed.json()["detail"] == "Generation unavailable"
