@@ -17,8 +17,8 @@ The system will be operated entirely through a web UI backed by an internal Pyth
 ## Finalized product decisions
 
 - Process only media owned or licensed by the operator.
-- Run the web app, Python workflow service, and PostgreSQL directly on the host during development and testing.
-- Use Docker Compose only for the final packaged deployment and its release smoke test.
+- Run local development with Docker Compose for PostgreSQL, the web app, and the Python workflow service, or run the app services directly on macOS with native or containerized PostgreSQL.
+- Deploy to Linux with Docker Compose and use that environment for the release smoke test.
 - Use a host-mounted source folder; never modify or delete source media.
 - Start with one operator and one YouTube channel.
 - Optimize the first release for talking-head, interview, podcast, speech, or similarly narrative media.
@@ -70,7 +70,7 @@ The system will be operated entirely through a web UI backed by an internal Pyth
 - Reconciliation, run claiming, and fenced terminal-state transitions execute on the same PostgreSQL session that owns the advisory lock, eliminating separate-connection gaps around proving ownership
 - Hold that lock across one continuous graph execution and release it only when the graph pauses for review or external processing, is explicitly paused, fails, or completes; after lock loss, the old owner cancels active work but performs no fresh run-state write, leaving the `running` row for the next lock owner to reconcile
 - Workflow executions leave a durable `running` row and non-workflow media operations such as scans leave a durable `workflow_operation_claims` marker. If a new owner finds either, hold the new lock through a bounded handoff barrier longer than the prior owner's lock-loss probe window, then reconcile every abandoned marker before starting work with a new fence token.
-- CPU-bound libraries and media commands must run off the asyncio event loop in cancellation-aware child processes; cancellation must terminate the complete child process group inside the lock handoff's cancellation allowance. On Windows, the workflow service owns a kill-on-close Job Object inherited by every media descendant, so fail-closed process exit still terminates descendants after a group leader has disappeared. If guarded work does not acknowledge cancellation by the deadline, the workflow service exits immediately instead of unwinding into an unsafe handoff.
+- CPU-bound libraries and media commands must run off the asyncio event loop in cancellation-aware POSIX process groups; cancellation must terminate the complete child process group inside the lock handoff's cancellation allowance. If guarded work does not acknowledge cancellation by the deadline, the workflow service exits immediately instead of unwinding into an unsafe handoff.
 - The source folder supplies newly discovered work; `workflow_runs` records supply durable runnable, waiting, failed, and completed state
 - The workflow service selects the oldest explicitly accepted runnable workflow directly from PostgreSQL; there is no jobs table, message broker, or generic worker queue
 - Persistent media artifacts live in mounted volumes rather than database blobs
@@ -88,18 +88,17 @@ PostgreSQL supersedes the earlier SQLite idea because the web and workflow servi
 
 ## Development and deployment architecture
 
-### Native development and testing
+### Local development and testing
 
-- The developer starts PostgreSQL manually on the host and applies Drizzle migrations to a dedicated development or test database.
-- The developer starts the Next.js development server and Python FastAPI workflow service as ordinary host processes, using package scripts or IDE run configurations rather than a Greenlight operator CLI.
-- FFmpeg, ffprobe, Python model dependencies, and optional CUDA libraries are installed in the host development environment.
+- The local Compose stack runs PostgreSQL, applies Drizzle migrations, and starts the Next.js and Python services with FFmpeg and Python model dependencies in the workflow image.
+- Native development remains available: PostgreSQL runs on the host or in a local container, while package scripts or IDE configurations start the app services and host-installed FFmpeg.
 - The browser UI is the only way to request source scans, start workflows, retry failures, resume review interrupts, publish clips, or synchronize analytics.
 - Starting the web or workflow service does not create or initiate new work. After a crash, the workflow service may reconcile a previously accepted web action, but it must not start an unrequested source.
-- Automated tests run directly on the host against isolated temporary artifacts and a dedicated PostgreSQL test database. Docker is not required for the normal test loop.
+- Automated tests run directly on the host against isolated temporary artifacts and a dedicated PostgreSQL test database.
 
 ### Final Docker Compose deployment
 
-The complete application will be packaged in Docker Compose only after the native application works end to end.
+The Linux deployment uses a separate Compose configuration, images, volumes, and secrets from local development.
 
 ### Required services
 
@@ -596,7 +595,7 @@ Validate output dimensions, codecs, audio presence and loudness, caption timing,
 
 ### End-to-end validation
 
-- Run PostgreSQL, the Next.js development server, and the Python workflow service directly on the host against an isolated test database and artifact root.
+- Run the Next.js development server and Python workflow service natively or in the local Compose stack against an isolated test database and artifact root.
 - Process one owned source from discovery through review.
 - Trigger scanning and every workflow transition through the web UI.
 - Compare faster-whisper `large-v3` transcripts against reviewed reference transcripts for representative owned audio; record word error patterns and timestamp quality rather than assuming one model is universally best.
@@ -647,7 +646,7 @@ Validate output dimensions, codecs, audio presence and loudness, caption timing,
 
 - Add the golden-media suite, transcription and selection evaluations, GPU configuration, interruption recovery, rate-limit behavior, credential protection, artifact retention controls, and operational documentation.
 - Add final-deployment Dockerfiles and Docker Compose services only after the native workflow is working and tested.
-- Run a final Compose smoke test; Docker is not part of the ordinary development or automated test loop.
+- Run a final Linux deployment Compose smoke test; local development can use the separate Compose stack, while automated tests run on the host.
 
 ## First-release acceptance criteria
 

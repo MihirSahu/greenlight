@@ -24,8 +24,8 @@ The required scenario set is:
 
 Run the evaluator from the repository root:
 
-```powershell
-pnpm eval:golden services/workflow/evaluations/manifest.local.json
+```bash
+sfw pnpm eval:golden services/workflow/evaluations/manifest.local.json
 ```
 
 The command exits nonzero when an automated threshold fails. Add `--output <path>` after the

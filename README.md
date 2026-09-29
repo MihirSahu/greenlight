@@ -1,6 +1,6 @@
 # Greenlight
 
-Greenlight is a local-first web application that turns owned long-form media into reviewed and published YouTube Shorts. Development and testing run directly on the host; Docker Compose is reserved for the final packaged deployment.
+Greenlight is a local-first web application that turns owned long-form media into reviewed and published YouTube Shorts. Local development can run entirely in Docker Compose, including PostgreSQL, the workflow service, FFmpeg, and the web app. The packaged deployment uses a separate Compose configuration for a Linux server.
 
 Phases 1 through 7 are implemented: the repository includes the durable workflow foundation, owned-media ingestion and transcription, high-recall LLM span selection, deterministic candidate validation and volume guards, vertical reframing, burned-in captions, sequential previews, immutable processing-settings revisions, the human review gate, durable YouTube publication, operator-triggered analytics snapshots, resilience controls, golden-media evaluation tooling, and final Docker Compose packaging.
 
@@ -14,56 +14,211 @@ packages/contracts/        Runtime-validated TypeScript API contracts
 packages/database/         Drizzle schema, migrations, and migration runner
 services/workflow/         FastAPI, LangGraph, persistence, and executor
 tooling/workflow-bridge/   pnpm bridge for native Python commands
-infra/postgres/            Native PostgreSQL setup notes
+infra/postgres/            Local PostgreSQL setup (Docker or native)
 ```
 
 ## Prerequisites
 
-- Node.js 22.12 or newer (Node 24 is supported)
-- pnpm 11
-- Python 3.12
-- PostgreSQL 16 or newer
-- FFmpeg and ffprobe available on `PATH` (or configured with `FFMPEG_PATH` and `FFPROBE_PATH`)
+- Docker Desktop with Compose v2 for containerized local development
+- For native development only: Node.js 22.12 or newer, pnpm 11, Python 3.12, PostgreSQL 16 or newer, and FFmpeg with the `ass` filter
 - An OpenAI API key for transcript-span selection
-- A Google Cloud OAuth web client with YouTube Data API v3 and YouTube Analytics API enabled
-- On Windows, the [Microsoft Visual C++ runtime required by CTranslate2](https://opennmt.net/CTranslate2/installation.html)
+- For publication testing, a Google Cloud OAuth web client with YouTube Data API v3 and YouTube Analytics API enabled
 
-CUDA is not required. Docker is not used for development or ordinary testing.
+CUDA is not required. The local Compose stack uses CPU processing and bind mounts the source, work, and output directories so existing runs keep their files. Native development remains available below.
 
 Production deployment, optional NVIDIA acceleration, backups, retention, upgrades, and the release
 smoke procedure are documented in [docs/operations.md](./docs/operations.md). CPU transcription is
 the deployment default, source media is mounted read-only, service credentials are mounted as
 files, and only the loopback web port is published.
 
-## First-time native setup
+## Containerized local development
 
-From PowerShell in the repository root:
+Use [compose.local.yaml](./compose.local.yaml) from the repository root. It runs PostgreSQL, database migrations, the Python workflow service with source reload, and the Next.js development server. The workflow image includes FFmpeg and verifies the `ass` caption filter during the build. The source directory is mounted read-only. The PostgreSQL service uses the existing `greenlight-postgres-dev-data` Docker volume. Compose mounts the existing host directories set by `SOURCE_ROOT`, `WORK_ROOT`, and `OUTPUT_ROOT` in `.env`; their defaults are `./sources`, `./work`, and `./output`. These directories must exist, be accessible to Docker Desktop, and must not overlap. The Compose wrapper checks them before starting containers.
 
-```powershell
-Copy-Item .env.example .env
-pnpm install
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".\services\workflow[dev]"
+Place Compose global options before the subcommand, for example `./scripts/local-compose.sh --env-file .env.custom up --detach --wait`. The wrapper uses the same options for mount validation and startup; configuration overrides after the subcommand are rejected.
+
+For the existing local database and run, stop the native web and workflow terminals with Ctrl+C. Stop the original PostgreSQL container before Compose mounts its data volume:
+
+```bash
+docker stop greenlight-postgres-dev
 ```
 
-Create the local PostgreSQL role and database described in [infra/postgres/README.md](./infra/postgres/README.md), update `DATABASE_URL` in `.env`, then apply the domain migration:
+Keep the existing container and named volume. Check that `.env` still contains the working `DATABASE_URL`, `WORKFLOW_SERVICE_TOKEN`, and `OPENAI_API_KEY`; do not generate a new database password for an initialized volume. Prepare the container's database URL, password, and service-token files without printing their values:
 
-```powershell
-pnpm db:migrate
+```bash
+python3 scripts/prepare-local-compose.py
+./scripts/local-compose.sh config --quiet
+./scripts/local-compose.sh build
+```
+
+The preparer accepts only the existing local `greenlight` database on port 5432 and requires a non-placeholder service token of at least 24 characters. Its files are under ignored `secrets/local-dev/` with restricted permissions; rerun it if `DATABASE_URL` or `WORKFLOW_SERVICE_TOKEN` changes. The build step does not start the web app, worker, or a run. Once you are ready to start the stack, run:
+
+```bash
+./scripts/local-compose.sh up --detach --wait
+./scripts/local-compose.sh ps
+./scripts/local-compose.sh logs --follow workflow web
+```
+
+Open `http://127.0.0.1:3000`. The existing source and run remain in PostgreSQL. For a run stopped by `No such filter: 'ass'`, reload its source page and choose **Retry**; its checkpoint and `work/` files are reused. A `retryable` run does not restart merely because the worker starts. The local stack publishes only loopback ports 3000, 8000, and 5432.
+
+To stop this stack without removing its database volume or host files:
+
+```bash
+./scripts/local-compose.sh down
+```
+
+To switch back to native development, start the original database container after the Compose stack is down with `docker start greenlight-postgres-dev`. Do not run both PostgreSQL containers against the named volume at once. The production [compose.yaml](./compose.yaml) uses separate named volumes and credentials and does not automatically see these local runs.
+
+For a fresh local database, use this block once instead of the earlier `docker stop` command. It refuses to replace an existing volume or `.env`:
+
+```bash
+(
+  set -e
+  test ! -e .env
+  if docker volume inspect greenlight-postgres-dev-data >/dev/null 2>&1; then
+    printf '%s\n' 'The local database volume already exists; preserve its existing password.' >&2
+    exit 1
+  fi
+  cp .env.example .env
+  chmod 600 .env
+  mkdir -p sources work output
+  GREENLIGHT_DB_PASSWORD="$(openssl rand -hex 24)"
+  GREENLIGHT_SERVICE_TOKEN="$(openssl rand -hex 32)"
+  docker volume create greenlight-postgres-dev-data
+  sed -i '' "s|^DATABASE_URL=.*|DATABASE_URL=postgresql://greenlight:${GREENLIGHT_DB_PASSWORD}@127.0.0.1:5432/greenlight|" .env
+  sed -i '' "s|^WORKFLOW_SERVICE_TOKEN=.*|WORKFLOW_SERVICE_TOKEN=${GREENLIGHT_SERVICE_TOKEN}|" .env
+)
+```
+
+Set `OPENAI_API_KEY` in `.env` and add a video to `sources/`, then run the preparer and Compose commands above. The first `up` initializes PostgreSQL and applies migrations before starting the workflow and web services.
+
+## Native local setup (alternative)
+
+From a macOS shell in the repository root, install the application dependencies and create the local configuration and media directories. Keep an existing `.env` if you have already configured one:
+
+```bash
+sfw pnpm install --frozen-lockfile
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -e "./services/workflow[dev]"
+test -f .env || cp .env.example .env
+chmod 600 .env
+mkdir -p sources work output
+```
+
+On macOS, install an FFmpeg build with the `ass` subtitle filter. Preview and final rendering burn captions into video with this filter; Homebrew's regular `ffmpeg` formula omits it. `ffmpeg-full` is keg-only, so point the workflow at its binaries explicitly:
+
+```bash
+brew install ffmpeg-full
+FFMPEG_FULL_BIN="$(brew --prefix ffmpeg-full)/bin"
+"$FFMPEG_FULL_BIN/ffmpeg" -hide_banner -filters | awk '$2 == "ass" { found = 1; print } END { exit !found }'
+sed -i '' "s|^FFMPEG_PATH=.*|FFMPEG_PATH=$FFMPEG_FULL_BIN/ffmpeg|" .env
+sed -i '' "s|^FFPROBE_PATH=.*|FFPROBE_PATH=$FFMPEG_FULL_BIN/ffprobe|" .env
+```
+
+The filter check must print a line containing `ass` and exit successfully. Installing `libass` alone does not add the filter to an existing FFmpeg binary. If a run already stopped at preview rendering with `No such filter: 'ass'`, restart the workflow service after changing `.env`, reload the source page, and choose **Retry** on that run. Its completed work and checkpoint remain available; do not start a second run.
+
+Put a copy of one video you own in `sources/` for the first trial (replace the example path):
+
+```bash
+cp "/absolute/path/to/owned-video.mp4" sources/
+```
+
+The scanner accepts `.avi`, `.m4v`, `.mkv`, `.mov`, `.mp4`, `.mpeg`, `.mpg`, `.webm`, and `.wmv`. Source files are read without modification. To use an existing owned-media directory instead, set `SOURCE_ROOT` in `.env` to its absolute path; do not create a symlink from `sources/` to a directory outside the source root.
+
+### PostgreSQL in Docker (local development)
+
+If using Docker Desktop, start it and wait for `docker info` to succeed (skip `open -a Docker` if another Docker engine is already running):
+
+```bash
+open -a Docker
+docker info
+```
+
+When Docker is ready, run this block **once** to create a PostgreSQL 17 container and persistent named volume. The database port is bound only to your Mac's loopback interface. The generated password contains only hexadecimal characters, so it can be placed directly in `DATABASE_URL`. The block stops if the container or volume already exists, and stops before editing `.env` if container creation fails:
+
+```bash
+(
+  set -e
+  test -f .env
+  docker info >/dev/null
+  if docker container inspect greenlight-postgres-dev >/dev/null 2>&1 ||
+     docker volume inspect greenlight-postgres-dev-data >/dev/null 2>&1; then
+    printf '%s\n' 'Existing development database found. Reuse its DATABASE_URL; see the recovery instructions below if authentication fails.' >&2
+    exit 1
+  fi
+  GREENLIGHT_DB_PASSWORD="$(openssl rand -hex 24)"
+  docker volume create greenlight-postgres-dev-data
+  docker run --name greenlight-postgres-dev --detach \
+    --restart unless-stopped \
+    --publish 127.0.0.1:5432:5432 \
+    --volume greenlight-postgres-dev-data:/var/lib/postgresql/data \
+    --env POSTGRES_USER=greenlight \
+    --env POSTGRES_DB=greenlight \
+    --env POSTGRES_PASSWORD="$GREENLIGHT_DB_PASSWORD" \
+    --health-cmd 'pg_isready -U greenlight -d greenlight' \
+    --health-interval 5s --health-retries 20 \
+    postgres:17-bookworm
+  sed -i '' "s|^DATABASE_URL=.*|DATABASE_URL=postgresql://greenlight:${GREENLIGHT_DB_PASSWORD}@127.0.0.1:5432/greenlight|" .env
+)
+```
+
+Wait until `docker inspect` reports `healthy`, then verify password authentication over TCP from inside the container (no host `psql` installation is needed). The health check alone checks readiness and does not validate the password:
+
+```bash
+docker inspect --format '{{.State.Health.Status}}' greenlight-postgres-dev
+docker exec greenlight-postgres-dev sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT current_database(), current_user;"'
+```
+
+If you already created this container, use `docker start greenlight-postgres-dev` after starting Docker Desktop; its volume and the password recorded in `.env` persist across restarts. Use `docker stop greenlight-postgres-dev` to stop the database after a session. If port 5432 is occupied, use another host port in `--publish` and the same port in `.env`'s `DATABASE_URL`. For native PostgreSQL instead, follow [the alternative setup](./infra/postgres/README.md).
+
+Open `.env` and set `OPENAI_API_KEY` to your API key. Keep the generated `DATABASE_URL`; leave `SOURCE_ROOT=./sources`, `WORK_ROOT=./work`, and `OUTPUT_ROOT=./output` for the directory layout above. For a faster first transcription, you can change `WHISPER_MODEL=large-v3` to `WHISPER_MODEL=turbo`. Leave `FRAMING_MODE=center_crop` and `ARTIFACT_CLEANUP_ENABLED=false` for the first trial. YouTube settings may remain empty until you are ready to test publication with a dedicated test channel.
+
+```bash
+nano .env
+sfw pnpm db:migrate
 ```
 
 Drizzle is the only authority for tables in `public`. The workflow service creates and migrates only LangGraph checkpoint tables in the dedicated `langgraph` schema.
 
-## Run development services
+#### Recover a password mismatch
 
-Start PostgreSQL yourself, then use separate terminals:
+The named volume survives container removal. PostgreSQL's Docker image applies `POSTGRES_PASSWORD` only when initializing an empty data directory; recreating the container with an existing volume keeps the database's stored password. Generating a new password and writing it to `.env` can therefore cause `password authentication failed for user "greenlight"` even when the container is healthy.
 
-```powershell
-pnpm dev:workflow
-pnpm dev:web
+To sync the local development database password with `.env` while preserving its data, start the existing container and use `psql`'s password prompt:
+
+```bash
+docker start greenlight-postgres-dev
+docker exec -it greenlight-postgres-dev psql -X -v ON_ERROR_STOP=1 -U greenlight -d greenlight -c '\password greenlight'
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). Starting either service does not register sources or create workflow runs. Accepted work is persisted in `workflow_runs` and dispatched FIFO with global concurrency one; there is no message broker or jobs table.
+At both prompts, enter the password between `greenlight:` and `@127.0.0.1` in `.env`'s `DATABASE_URL`. Input is hidden. For the generated hexadecimal password, no URL decoding is needed. This command uses the container's local Unix socket and changes the database role's password; it does not change the container's `POSTGRES_PASSWORD` environment variable.
+
+Then, from the repository root, clear any exported URL so the migration runner reads `.env` and retry:
+
+```bash
+unset DATABASE_URL
+sfw pnpm db:migrate
+```
+
+Restart running web and workflow services after the credentials match so they open new database connections. If the container has been removed but the volume remains, recreate it using the password already recorded in `.env`; keep the existing named volume.
+
+## Run native development services
+
+Start PostgreSQL (`docker start greenlight-postgres-dev` if it is stopped), then use separate terminals from the repository root:
+
+```bash
+# Terminal 1
+sfw pnpm dev:workflow
+
+# Terminal 2
+sfw pnpm dev:web
+
+# Terminal 3, after both services start
+curl --fail --show-error http://127.0.0.1:8000/health/ready
+curl --fail --show-error http://127.0.0.1:3000/api/health
+```
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000), select **Sources**, choose **Scan source folder**, then start the registered source. Inspect its transcript, proposed clips, captions, and previews in **Reviews**. For a first trial without YouTube, reject each candidate or use **Reject remaining**. **Approve & publish** authorizes final rendering and an attempt to make the video public; use a dedicated test channel for that step. Starting either service does not register sources or create workflow runs. Accepted work is persisted in `workflow_runs` and dispatched FIFO with global concurrency one; there is no message broker or jobs table.
 
 The web UI has five operator surfaces:
 
@@ -73,9 +228,11 @@ The web UI has five operator surfaces:
 - **Analytics** explicitly synchronizes owner-authorized YouTube metrics, shows current per-clip results and changes since the previous snapshot, and summarizes views, watch time, engagements, and average viewed percentage.
 - **Settings** validates transcription, LLM selection, candidate-volume, and rendering controls. Each save appends a new immutable configuration snapshot; existing runs retain the revision they started with.
 
+Opening a pending clip in **Reviews** automatically generates and saves a scene title and description if neither field has been saved before. The workflow service sends the video name (cleaned from the source filename) and that clip’s subtitle excerpt to OpenAI using `METADATA_MODEL` (default `gpt-5.6-luna`). This also works for existing review-ready runs; transcription and preview rendering do not need to be repeated. Each result is cached under `WORK_ROOT/scene-metadata` to reuse it on retries. Saved text stays editable and is never automatically replaced. If generation fails, choose **Retry scene description** or enter your own text and save. Generating metadata does not approve or publish a clip. On desktop, the queue, preview, and decision panels scroll independently.
+
 Approval binds the exact preview artifact ID and checksum, stores publication authorization, and permits the workflow to render and publish the final clip. Final-render registration atomically creates one deterministic publication record. The publisher uploads privately through YouTube's resumable protocol, reconciles processing, and changes privacy to public as soon as processing succeeds.
 
-For YouTube setup, create a Google Cloud OAuth client of type **Web application**, enable YouTube Data API v3 and YouTube Analytics API, and register the exact redirect URI from `YOUTUBE_OAUTH_REDIRECT_URI` (the default is `http://127.0.0.1:3000/api/youtube/oauth/callback`). Set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, then generate the at-rest encryption key shown in `.env.example` and set `YOUTUBE_CREDENTIAL_ENCRYPTION_KEY`. Start PostgreSQL, migrate with `pnpm db:migrate`, start both services, and connect the channel from **Publications**. Connections created before Phase 6 must reconnect once to grant `youtube.readonly` and `yt-analytics.readonly`. Refresh tokens and resumable-session URLs are encrypted before database persistence and are never returned to the browser.
+For YouTube setup, create a Google Cloud OAuth client of type **Web application**, enable YouTube Data API v3 and YouTube Analytics API, and register the exact redirect URI from `YOUTUBE_OAUTH_REDIRECT_URI` (the default is `http://127.0.0.1:3000/api/youtube/oauth/callback`). Set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, then generate the at-rest encryption key shown in `.env.example` and set `YOUTUBE_CREDENTIAL_ENCRYPTION_KEY`. Start PostgreSQL, migrate with `sfw pnpm db:migrate`, start both services, and connect the channel from **Publications**. Connections created before Phase 6 must reconnect once to grant `youtube.readonly` and `yt-analytics.readonly`. Refresh tokens and resumable-session URLs are encrypted before database persistence and are never returned to the browser.
 
 Analytics synchronization runs only when the operator selects **Sync analytics**. The workflow service queries published clips in batches, then commits one timestamped snapshot per clip in a single transaction. It stores views, engaged views, likes, comments, shares, estimated watch minutes, average view duration, average viewed percentage, and subscribers gained. Analytics never mutates prompts, model settings, candidate decisions, or render configuration.
 
@@ -85,11 +242,15 @@ YouTube processing polls do not sleep while holding the executor lock. Each inco
 
 Each advisory-lock acquisition carries a PostgreSQL execution-fence token supplied to nodes through LangGraph runtime configuration rather than checkpoint state. Claiming, reconciliation, and fenced terminal transitions use the lock-owning PostgreSQL session. Workflow executions record ownership in `workflow_runs`; source scans record it in `workflow_operation_claims`. After lock loss, a replacement owner waits through the bounded handoff window whenever either durable marker remains, then reconciles it before starting more work. Guarded work that will not cancel by the handoff deadline terminates the service process instead of allowing an unsafe handoff.
 
-The development and production web scripts deliberately bind to `127.0.0.1`. Do not override that binding until operator authentication is implemented; the Phase 1 dashboard and its API proxy are not safe to expose to a LAN or the public internet.
+Native web scripts bind to `127.0.0.1`. In Compose, the web process listens inside its container while the host port is published only on `127.0.0.1`. Keep the host binding on loopback until operator authentication is implemented; the dashboard and its API proxy are not safe to expose to a LAN or the public internet.
 
-The FastAPI liveness endpoint is `http://127.0.0.1:8000/health/live`; readiness, including PostgreSQL and checkpoint initialization, is `http://127.0.0.1:8000/health/ready`. Tokenless development mode accepts `/v1` requests only with loopback `Host` and, when present, loopback `Origin` headers. Use **Scan owned media** in the web UI to register supported video files, then explicitly start one source. Scanning and workflow media operations share the global singleton lock.
+The FastAPI liveness endpoint is `http://127.0.0.1:8000/health/live`; readiness, including PostgreSQL and checkpoint initialization, is `http://127.0.0.1:8000/health/ready`. Tokenless development mode accepts `/v1` requests only with loopback `Host` and, when present, loopback `Origin` headers. Use **Scan source folder** in the web UI to register supported video files, then explicitly start one source. Scanning and workflow media operations share the global singleton lock.
 
-The default transcription model is `large-v3`. Its first run downloads model files into faster-whisper's normal local cache and can be compute-intensive; configure `WHISPER_MODEL=turbo` for a faster tradeoff. Probe, audio, and transcript artifacts are immutable checksum-addressed files under `WORK_ROOT/sources/<source-id>/`. Cache identity includes explicit processor/schema contracts and the installed faster-whisper version, and artifacts are reused only after their configuration hash and checksum match.
+Transcription defaults to local faster-whisper with `large-v3`. Its first run downloads model files into faster-whisper's normal local cache and can be compute-intensive; configure `WHISPER_MODEL=turbo` for a faster tradeoff. In **Settings → Transcription**, choose **Local · faster-whisper** or **OpenAI · Whisper API**, then save. Provider changes apply to newly started workflows; existing runs retain their original provider and model. Local model, compute-device, precision, and beam-size controls appear only for local transcription. Settings remembers the last local model when switching providers; older OpenAI settings use the workflow service's configured local default when switching back.
+
+The OpenAI option uses `whisper-1` and the workflow service's existing `OPENAI_API_KEY` (or `OPENAI_API_KEY_FILE` in deployment). It sends extracted audio to OpenAI and incurs transcription charges in addition to transcript-analysis charges. Word timestamps are retained for clip selection and captions. Long audio is submitted sequentially as bounded WAV chunks below the API's 25 MB limit, with boundary padding and timestamps mapped back to the source timeline. Completed chunk responses are cached so retries can resume without resubmitting them. Temporary API failures defer the workflow; invalid credentials require operator action. Saving the OpenAI provider is rejected when the workflow service has no API key.
+
+Probe, audio, and transcript artifacts are immutable checksum-addressed files under `WORK_ROOT/sources/<source-id>/`. Transcription caches distinguish the provider and model. Existing local transcript cache identities remain compatible; the local cache includes the installed faster-whisper version. Artifacts are reused only after their configuration hash and checksum match.
 
 Graph `3.0.0` introduced overlapping transcript analysis, preview review, and final rendering. It remains registered as the immutable pre-publication graph for historical checkpoints. New runs use graph `4.0.0`, which preserves that processing contract and adds durable YouTube publication. Set `OPENAI_API_KEY` in `.env`; it is never copied into configuration snapshots or artifacts. Raw Structured Outputs and deterministic validation decisions are retained as immutable artifacts. Candidate selection is chronological and unranked. At the warning threshold, processing pauses for **Preview all** confirmation; when the hard ceiling is exceeded, enter a raised per-run ceiling in the dashboard before continuing.
 
@@ -99,14 +260,14 @@ The analyzer excludes transcript spans that are not fully covered by the run's c
 
 ## Development commands
 
-```powershell
-pnpm check          # TypeScript, Ruff, and strict MyPy
-pnpm test           # Vitest and pytest suites
-pnpm build          # Production web build and Python bytecode check
-pnpm db:check       # Validate Drizzle migration history
-pnpm db:generate    # Generate a migration after a schema change
-pnpm db:migrate     # Apply domain migrations
-pnpm eval:golden services/workflow/evaluations/manifest.local.json
+```bash
+sfw pnpm check          # TypeScript, Ruff, and strict MyPy
+sfw pnpm test           # Vitest and pytest suites
+sfw pnpm build          # Production web build and Python bytecode check
+sfw pnpm db:check       # Validate Drizzle migration history
+sfw pnpm db:generate    # Generate a migration after a schema change
+sfw pnpm db:migrate     # Apply domain migrations
+sfw pnpm eval:golden services/workflow/evaluations/manifest.local.json
 ```
 
 VS Code tasks and a Python workflow-service launch configuration are included under `.vscode/`.
