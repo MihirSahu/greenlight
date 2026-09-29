@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "..\\..\\.venv\\Scripts\\python.exe -m greenlight_workflow.dev",
-    "build": "..\\..\\.venv\\Scripts\\python.exe -m compileall -q ../../services/workflow/src",
-    "check": "..\\..\\.venv\\Scripts\\python.exe -m ruff check ../../services/workflow/src ../../services/workflow/tests && ..\\..\\.venv\\Scripts\\python.exe -m mypy ../../services/workflow/src",
-    "test": "..\\..\\.venv\\Scripts\\python.exe -m pytest ../../services/workflow/tests"
+    "dev": "../../.venv/bin/python -m greenlight_workflow.dev",
+    "build": "../../.venv/bin/python -m compileall -q ../../services/workflow/src",
+    "check": "../../.venv/bin/python -m ruff check ../../services/workflow/src ../../services/workflow/tests && ../../.venv/bin/python -m mypy ../../services/workflow/src",
+    "test": "../../.venv/bin/python -m pytest ../../services/workflow/tests"
   }
 }

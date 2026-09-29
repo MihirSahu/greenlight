@@ -17,7 +17,7 @@
     "db:generate": "pnpm --filter @greenlight/database db:generate",
     "db:migrate": "pnpm --filter @greenlight/database db:migrate",
     "db:check": "pnpm --filter @greenlight/database db:check",
-    "eval:golden": ".venv\\Scripts\\python.exe -m greenlight_workflow.evaluation"
+    "eval:golden": ".venv/bin/python -m greenlight_workflow.evaluation"
   },
   "devDependencies": {
     "prettier": "^3.6.2",

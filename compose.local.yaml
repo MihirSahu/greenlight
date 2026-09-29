@@ -1,0 +1,148 @@
+name: greenlight-local
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greenlight
+      POSTGRES_USER: greenlight
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - 127.0.0.1:5432:5432
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U greenlight -d greenlight"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: migrator
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets:
+      - database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  workflow:
+    build:
+      context: .
+      dockerfile: services/workflow/Dockerfile
+      target: dev
+    user: "${LOCAL_UID:?Export LOCAL_UID from id -u}:${LOCAL_GID:?Export LOCAL_GID from id -g}"
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      WORKFLOW_SERVICE_TOKEN_FILE: /run/secrets/workflow_service_token
+      WORKFLOW_HOST: 0.0.0.0
+      WORKFLOW_PORT: 8000
+      SOURCE_ROOT: /data/sources
+      WORK_ROOT: /data/work
+      OUTPUT_ROOT: /data/output
+      FFMPEG_PATH: ffmpeg
+      FFPROBE_PATH: ffprobe
+      HOME: /data/work
+      XDG_CACHE_HOME: /data/work/.cache
+      HF_HOME: /data/work/.cache/huggingface
+      WATCHFILES_FORCE_POLLING: "true"
+    secrets:
+      - database_url
+      - workflow_service_token
+    volumes:
+      - type: bind
+        source: ${SOURCE_ROOT:-./sources}
+        target: /data/sources
+        read_only: true
+      - type: bind
+        source: ${WORK_ROOT:-./work}
+        target: /data/work
+      - type: bind
+        source: ${OUTPUT_ROOT:-./output}
+        target: /data/output
+      - ./services/workflow/src:/app/services/workflow/src:ro
+    ports:
+      - 127.0.0.1:8000:8000
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 45s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: dev
+    restart: unless-stopped
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      WORKFLOW_SERVICE_URL: http://workflow:8000
+      WORKFLOW_SERVICE_TOKEN_FILE: /run/secrets/workflow_service_token
+      WORK_ROOT: /data/work
+      WATCHPACK_POLLING: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+    secrets:
+      - database_url
+      - workflow_service_token
+    volumes:
+      - type: bind
+        source: ${WORK_ROOT:-./work}
+        target: /data/work
+        read_only: true
+      - ./apps/web/src:/app/apps/web/src:ro
+      - ./apps/web/next.config.ts:/app/apps/web/next.config.ts:ro
+      - ./apps/web/postcss.config.mjs:/app/apps/web/postcss.config.mjs:ro
+      - ./packages/contracts/src:/app/packages/contracts/src:ro
+      - ./packages/database/src:/app/packages/database/src:ro
+    ports:
+      - 127.0.0.1:3000:3000
+    depends_on:
+      workflow:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  postgres-data:
+    external: true
+    name: greenlight-postgres-dev-data
+
+secrets:
+  postgres_password:
+    file: ./secrets/local-dev/postgres_password.txt
+  database_url:
+    file: ./secrets/local-dev/database_url.txt
+  workflow_service_token:
+    file: ./secrets/local-dev/workflow_service_token.txt

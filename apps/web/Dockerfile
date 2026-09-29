@@ -21,6 +21,14 @@ FROM dependencies AS migrator
 COPY packages/database packages/database
 CMD ["pnpm", "--filter", "@greenlight/database", "db:migrate"]
 
+FROM dependencies AS dev
+COPY apps/web apps/web
+COPY packages/contracts packages/contracts
+COPY packages/database packages/database
+WORKDIR /app/apps/web
+ENV NEXT_TELEMETRY_DISABLED=1
+CMD ["node", "node_modules/next/dist/bin/next", "dev", "--hostname", "0.0.0.0"]
+
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0
