@@ -9,11 +9,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
+from .artifact_store import ArtifactStore
 from .config import Settings
 from .graph.state import WorkflowState
 from .media_process import run_media_command
+from .openai_transcription import (
+    CHUNK_PADDING_SECONDS,
+    CHUNK_SECONDS,
+    OPENAI_TRANSCRIPT_CONTRACT_VERSION,
+    OPENAI_WHISPER_REQUEST_VERSION,
+    OpenAIWhisperTranscriber,
+)
 from .repository import RepositoryUnavailableError, WorkflowRepository
 from .transcript_contract import (
     ANALYSIS_AUDIO_CONTRACT_VERSION,
@@ -211,6 +220,7 @@ class IngestionService:
         source_path = self._resolve_source(str(inputs["original_path"]))
         source_stat = await self._validate_source_identity(source_path, inputs)
         transcription_config = self._transcription_config(inputs["configuration"])
+        provider = str(transcription_config["provider"])
         audio_selection = select_analysis_audio_stream(
             state.get("source_technical_metadata", inputs.get("technical_metadata")),
             transcription_config.get("audioStreamIndex"),
@@ -233,7 +243,7 @@ class IngestionService:
                     run_id=run_id,
                     source_id=source_id,
                     execution_fence=execution_fence,
-                    provider="faster-whisper",
+                    provider=provider,
                     model=str(cached["model"]),
                     configuration_hash=transcript_hash,
                     language=cached["language"],
@@ -325,36 +335,23 @@ class IngestionService:
         transcript_root = source_work / "transcript" / transcript_hash
         temporary_transcript = transcript_root / f".{run_id}.{uuid4().hex}.tmp"
         temporary_transcript = self._prepare_artifact_path(temporary_transcript)
-        language = transcription_config["language"]
-        worker_arguments = [
-            sys.executable,
-            "-m",
-            "greenlight_workflow.transcribe_worker",
-            "--audio",
-            str(audio_path),
-            "--output",
-            str(temporary_transcript),
-            "--model",
-            str(transcription_config["model"]),
-            "--device",
-            str(transcription_config["device"]),
-            "--compute-type",
-            str(transcription_config["computeType"]),
-            "--beam-size",
-            str(transcription_config["beamSize"]),
-            "--timeline-offset-ms",
-            str(audio_selection.timeline_offset_ms),
-        ]
-        if language is not None:
-            worker_arguments.extend(["--language", str(language)])
         try:
-            worker_result = await run_media_command(worker_arguments)
-            try:
-                transcript_summary = json.loads(worker_result.stdout)
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                raise SourceValidationError(
-                    "The transcription worker returned invalid summary JSON"
-                ) from error
+            transcript_summary = await self._create_transcript(
+                audio_path,
+                temporary_transcript,
+                transcription_config,
+                audio_checksum=audio_checksum,
+                timeline_offset_ms=audio_selection.timeline_offset_ms,
+                # Keep raw responses in their original namespace when assembly changes.
+                openai_cache_root=source_work
+                / "transcript"
+                / transcript_configuration_hash(
+                    transcription_config,
+                    audio_hash,
+                    openai_contract_version=OPENAI_WHISPER_REQUEST_VERSION,
+                )
+                / "openai",
+            )
             validate_transcript_summary(
                 transcript_summary,
                 expected_timeline_offset_ms=audio_selection.timeline_offset_ms,
@@ -381,7 +378,7 @@ class IngestionService:
             run_id=run_id,
             source_id=source_id,
             execution_fence=execution_fence,
-            provider="faster-whisper",
+            provider=provider,
             model=str(transcription_config["model"]),
             configuration_hash=transcript_hash,
             language=str(transcript_summary["language"]),
@@ -392,6 +389,66 @@ class IngestionService:
             cached=False,
         )
         return {"transcript_id": str(transcript_id), "transcript_chunk_count": 0}
+
+    async def _create_transcript(
+        self,
+        audio_path: Path,
+        output_path: Path,
+        configuration: Mapping[str, object],
+        *,
+        audio_checksum: str,
+        timeline_offset_ms: int,
+        openai_cache_root: Path,
+    ) -> Any:
+        language = configuration["language"]
+        if configuration["provider"] == "openai":
+            transcriber = OpenAIWhisperTranscriber(
+                self._settings.openai_api_key.get_secret_value(), ArtifactStore(self._work_root)
+            )
+            payload = await transcriber.transcribe(
+                audio_path,
+                openai_cache_root,
+                audio_checksum=audio_checksum,
+                language=str(language) if language is not None else None,
+                timeline_offset_ms=timeline_offset_ms,
+            )
+            content = canonical_json(payload)
+            self._atomic_write_artifact(output_path, content)
+            return {
+                "language": payload["language"],
+                "durationMs": payload["durationMs"],
+                "wordCount": len(payload["words"]),
+                "timelineOffsetMs": timeline_offset_ms,
+                "checksum": sha256_bytes(content),
+            }
+        worker_arguments = [
+            sys.executable,
+            "-m",
+            "greenlight_workflow.transcribe_worker",
+            "--audio",
+            str(audio_path),
+            "--output",
+            str(output_path),
+            "--model",
+            str(configuration["model"]),
+            "--device",
+            str(configuration["device"]),
+            "--compute-type",
+            str(configuration["computeType"]),
+            "--beam-size",
+            str(configuration["beamSize"]),
+            "--timeline-offset-ms",
+            str(timeline_offset_ms),
+        ]
+        if language is not None:
+            worker_arguments.extend(["--language", str(language)])
+        worker_result = await run_media_command(worker_arguments)
+        try:
+            return json.loads(worker_result.stdout)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SourceValidationError(
+                "The transcription worker returned invalid summary JSON"
+            ) from error
 
     def _resolve_source(self, relative_path: str) -> Path:
         candidate = (self._source_root / relative_path).resolve(strict=True)
@@ -470,6 +527,9 @@ class IngestionService:
         values = snapshot if isinstance(snapshot, Mapping) else {}
         section = values.get("transcription")
         transcription = section if isinstance(section, Mapping) else {}
+        provider = transcription.get("provider", "faster-whisper")
+        if not isinstance(provider, str) or provider not in {"faster-whisper", "openai"}:
+            raise SourceValidationError("The transcription provider is invalid")
         language = transcription.get("language")
         if isinstance(language, str):
             language = language.strip() or None
@@ -479,7 +539,20 @@ class IngestionService:
             audio_stream_index is None or audio_stream_index < 0
         ):
             raise SourceValidationError("The configured audio stream index is invalid")
+        if provider == "openai":
+            if transcription.get("model", "whisper-1") != "whisper-1":
+                raise SourceValidationError("OpenAI transcription requires the whisper-1 model")
+            return {
+                "provider": "openai",
+                "model": "whisper-1",
+                "language": language,
+                "audioStreamIndex": audio_stream_index,
+                "wordTimestamps": True,
+                "chunkSeconds": CHUNK_SECONDS,
+                "chunkPaddingSeconds": CHUNK_PADDING_SECONDS,
+            }
         return {
+            "provider": "faster-whisper",
             "model": transcription.get("model", "large-v3"),
             "language": language,
             "device": transcription.get("device", "auto"),
@@ -693,14 +766,27 @@ def configuration_hash(value: Mapping[str, object]) -> str:
 def transcript_configuration_hash(
     transcription_config: Mapping[str, object],
     audio_configuration_hash: str,
+    *,
+    openai_contract_version: int = OPENAI_TRANSCRIPT_CONTRACT_VERSION,
 ) -> str:
+    if transcription_config.get("provider") == "openai":
+        return configuration_hash(
+            {
+                **transcription_config,
+                "audioConfigurationHash": audio_configuration_hash,
+                "artifactSchemaVersion": TRANSCRIPT_ARTIFACT_SCHEMA_VERSION,
+                "processorContractVersion": openai_contract_version,
+            }
+        )
+    # Preserve the identity of local transcripts created before provider selection.
+    local_config = {key: value for key, value in transcription_config.items() if key != "provider"}
     try:
         faster_whisper_version = version("faster-whisper")
     except PackageNotFoundError:
         faster_whisper_version = "unavailable"
     return configuration_hash(
         {
-            **transcription_config,
+            **local_config,
             "audioConfigurationHash": audio_configuration_hash,
             "artifactSchemaVersion": TRANSCRIPT_ARTIFACT_SCHEMA_VERSION,
             "processorContractVersion": TRANSCRIPT_PROCESSOR_CONTRACT_VERSION,

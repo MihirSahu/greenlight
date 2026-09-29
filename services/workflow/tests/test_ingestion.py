@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import subprocess
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import httpx
 import pytest
 
 import greenlight_workflow.ingestion as ingestion_module
+from greenlight_workflow.artifact_store import ArtifactStore
 from greenlight_workflow.config import Settings
 from greenlight_workflow.graph import CURRENT_GRAPH_VERSION, WorkflowContext, build_graph
 from greenlight_workflow.ingestion import (
@@ -26,6 +26,7 @@ from greenlight_workflow.ingestion import (
     transcript_configuration_hash,
     validate_transcript_summary,
 )
+from greenlight_workflow.openai_transcription import OpenAIWhisperTranscriber
 from greenlight_workflow.repository import RepositoryUnavailableError
 
 
@@ -511,6 +512,164 @@ def test_transcript_cache_key_versions_the_processor_contract(
     assert first != upgraded
 
 
+def test_transcription_cache_separates_providers_and_preserves_legacy_local_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local = {"model": "large-v3", "language": None}
+    legacy = transcript_configuration_hash(local, "a" * 64)
+    explicit = transcript_configuration_hash({**local, "provider": "faster-whisper"}, "a" * 64)
+    assert legacy == explicit
+    remote = {"provider": "openai", "model": "whisper-1", "language": None}
+    remote_hash = transcript_configuration_hash(remote, "a" * 64)
+    assert remote_hash != explicit
+    assert remote_hash != transcript_configuration_hash(remote, "a" * 64, openai_contract_version=1)
+    monkeypatch.setattr(ingestion_module, "version", lambda _: "changed-local-version")
+    assert transcript_configuration_hash(remote, "a" * 64) == remote_hash
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_response", [False, True])
+async def test_openai_ingestion_persists_timestamped_artifact_and_reuses_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy_response: bool,
+) -> None:
+    import wave
+
+    source_root = tmp_path / "sources"
+    work_root = tmp_path / "work"
+    source_id = uuid4()
+    source_root.mkdir()
+    (source_root / "talk.mp4").write_bytes(b"source")
+    audio_path = work_root / "sources" / str(source_id) / "audio.wav"
+    audio_path.parent.mkdir(parents=True)
+    with wave.open(str(audio_path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16_000)
+        audio.writeframes(b"\x00\x00" * 16_000)
+    audio_checksum = hashlib.sha256(audio_path.read_bytes()).hexdigest()
+
+    class Repository(CachedTranscriptRepository):
+        async def get_ingestion_inputs(self, *_args: object) -> dict[str, object]:
+            values = await super().get_ingestion_inputs()
+            values["configuration"] = {
+                "transcription": {"provider": "openai", "model": "whisper-1"}
+            }
+            values["technical_metadata"] = {
+                "primaryAudioStreamIndex": 1,
+                "audio": [{"index": 1, "timelineOffsetMs": 2500, "default": True}],
+            }
+            return values
+
+        async def find_cached_transcript(self, *_args: object) -> Any:
+            return self.persisted
+
+        async def find_cached_artifact(self, *_args: object) -> dict[str, object]:
+            return {"path": f"sources/{source_id}/audio.wav", "checksum": audio_checksum}
+
+        async def persist_analysis_audio(self, **_values: object) -> None:
+            pass
+
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "language": "english",
+                "text": "Hello world",
+                "words": [
+                    {"word": "Hello", "start": 0.1, "end": 0.5},
+                    {"word": "world", "start": 0.5, "end": 0.9},
+                ],
+            },
+        )
+
+    def transcriber(api_key: str, store: ArtifactStore) -> OpenAIWhisperTranscriber:
+        return OpenAIWhisperTranscriber(api_key, store, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(ingestion_module, "OpenAIWhisperTranscriber", transcriber)
+    repository = Repository("unused.json", "a" * 64)
+    service = IngestionService(
+        Settings(
+            source_root=source_root,
+            work_root=work_root,
+            output_root=tmp_path / "output",
+            openai_api_key="test-key",
+        ),
+        cast(Any, repository),
+    )
+    state = {
+        "workflow_run_id": str(uuid4()),
+        "source_id": str(source_id),
+        "config_revision": 1,
+    }
+    if legacy_response:
+        transcription = service._transcription_config(
+            {"transcription": {"provider": "openai", "model": "whisper-1"}}
+        )
+        audio_hash = configuration_hash(
+            analysis_audio_configuration(
+                select_analysis_audio_stream(
+                    {
+                        "primaryAudioStreamIndex": 1,
+                        "audio": [{"index": 1, "timelineOffsetMs": 2500, "default": True}],
+                    },
+                    None,
+                )
+            )
+        )
+        old_hash = transcript_configuration_hash(
+            transcription, audio_hash, openai_contract_version=1
+        )
+        assert old_hash != transcript_configuration_hash(transcription, audio_hash)
+        ArtifactStore(work_root).write_content_addressed(
+            work_root
+            / "sources"
+            / str(source_id)
+            / "transcript"
+            / old_hash
+            / "openai"
+            / "chunks"
+            / "0-16000",
+            ingestion_module.canonical_json(
+                {
+                    "request": {
+                        "contractVersion": 1,
+                        "audioChecksum": audio_checksum,
+                        "model": "whisper-1",
+                        "language": None,
+                        "startFrame": 0,
+                        "frameCount": 16000,
+                    },
+                    "response": {
+                        "language": "english",
+                        "words": [
+                            {"word": "Hello", "start": 0.1, "end": 0.5},
+                            {"word": "world", "start": 0.5, "end": 0.9},
+                        ],
+                    },
+                }
+            ),
+            ".json",
+        )
+    for cached in (False, True):
+        result = await service.transcribe(cast(Any, state), 99)
+        assert result["transcript_id"]
+        assert repository.persisted is not None
+        assert repository.persisted["provider"] == "openai"
+        assert repository.persisted["model"] == "whisper-1"
+        assert repository.persisted["cached"] is cached
+        transcript_path = work_root / str(repository.persisted["artifact_path"])
+        content = transcript_path.read_bytes()
+        assert hashlib.sha256(content).hexdigest() == repository.persisted["checksum"]
+        assert json.loads(content)["words"][0]["startMs"] == 2600
+    assert calls == (0 if legacy_response else 1)
+
+
 def test_regenerated_artifacts_use_immutable_content_addressed_paths(
     tmp_path: Path,
 ) -> None:
@@ -529,17 +688,7 @@ def test_artifact_writes_reject_symlinked_parents_outside_work_root(
     work_root.mkdir()
     outside_root.mkdir()
     linked_sources = work_root / "sources"
-    if os.name == "nt":
-        result = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(linked_sources), str(outside_root)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            pytest.skip(f"Directory junctions are unavailable: {result.stderr}")
-    else:
-        linked_sources.symlink_to(outside_root, target_is_directory=True)
+    linked_sources.symlink_to(outside_root, target_is_directory=True)
 
     service = IngestionService(
         Settings(
