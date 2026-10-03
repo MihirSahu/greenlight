@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg import Error as PsycopgError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -386,6 +386,87 @@ class WorkflowRepository:
             )
             return list(await cursor.fetchall())
 
+    @asynccontextmanager
+    async def delete_source_runs(
+        self, source_id: UUID, *, lock_key: int, checkpoint_schema: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Serialize reset with execution, run creation, and review mutations.
+
+        The caller persists a file-cleanup receipt before this transaction commits.
+        No media files may be removed until this context exits successfully.
+        """
+        async with self._connection() as connection:
+            async with connection.transaction():
+                await connection.execute("SET LOCAL lock_timeout = '5s'")
+                cursor = await connection.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s) AS acquired", (lock_key,)
+                )
+                lock = await cursor.fetchone()
+                if not lock or not lock["acquired"]:
+                    raise InvalidWorkflowTransitionError(
+                        "The worker is busy. Pause processing and wait for it to stop, "
+                        "then delete clips."
+                    )
+                cursor = await connection.execute(
+                    "SELECT id FROM sources WHERE id = %s FOR UPDATE", (source_id,)
+                )
+                if await cursor.fetchone() is None:
+                    raise SourceNotFoundError(str(source_id))
+                cursor = await connection.execute(
+                    "SELECT id, thread_id, status FROM workflow_runs "
+                    "WHERE source_id = %s ORDER BY id FOR UPDATE",
+                    (source_id,),
+                )
+                runs = list(await cursor.fetchall())
+                if any(run["status"] == "running" for run in runs):
+                    raise InvalidWorkflowTransitionError(
+                        "This source still has a running workflow. Pause it before deleting clips."
+                    )
+                run_ids = [run["id"] for run in runs]
+                cursor = await connection.execute(
+                    "SELECT id FROM clip_candidates WHERE source_id = %s ORDER BY id FOR UPDATE",
+                    (source_id,),
+                )
+                clips = list(await cursor.fetchall())
+                await connection.execute(
+                    "DELETE FROM analytics_snapshots WHERE youtube_upload_id IN "
+                    "(SELECT id FROM youtube_uploads WHERE workflow_run_id = ANY(%s::uuid[]))",
+                    (run_ids,),
+                )
+                for table in (
+                    "youtube_uploads",
+                    "workflow_events",
+                    "artifacts",
+                    "clip_candidates",
+                    "transcripts",
+                ):
+                    await connection.execute(
+                        sql.SQL("DELETE FROM {} WHERE workflow_run_id = ANY(%s::uuid[])").format(
+                            sql.Identifier(table)
+                        ),
+                        (run_ids,),
+                    )
+                for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                    await connection.execute(
+                        sql.SQL("DELETE FROM {}.{} WHERE thread_id = ANY(%s::text[])").format(
+                            sql.Identifier(checkpoint_schema), sql.Identifier(table)
+                        ),
+                        ([run["thread_id"] for run in runs],),
+                    )
+                await connection.execute(
+                    "DELETE FROM workflow_runs WHERE source_id = %s", (source_id,)
+                )
+                await connection.execute(
+                    "UPDATE sources SET status = 'registered', updated_at = now() WHERE id = %s",
+                    (source_id,),
+                )
+                yield {
+                    "sourceId": str(source_id),
+                    "deletedRuns": len(runs),
+                    "deletedClips": len(clips),
+                    "clipIds": [str(c["id"]) for c in clips],
+                }
+
     async def register_discovered_source(
         self,
         *,
@@ -689,7 +770,8 @@ class WorkflowRepository:
             cursor = await connection.execute(
                 """
                 SELECT t.id AS transcript_id, t.artifact_path, t.checksum,
-                       t.word_count, s.technical_metadata,
+                       t.word_count, s.technical_metadata, s.original_path,
+                       s.content_hash, s.file_size_bytes,
                        wr.effective_configuration AS configuration
                   FROM workflow_runs wr
                   JOIN sources s ON s.id = wr.source_id

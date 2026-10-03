@@ -8,6 +8,11 @@ from types import SimpleNamespace
 import pytest
 
 from greenlight_workflow.transcribe_worker import transcribe
+from greenlight_workflow.transcription_smoke import check_audio_decoder
+
+
+def test_installed_whisper_decoder_accepts_synthetic_audio_without_loading_model() -> None:
+    check_audio_decoder()
 
 
 def test_transcript_timestamps_are_restored_to_the_source_timeline(

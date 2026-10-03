@@ -229,6 +229,37 @@ describe("workflow contracts", () => {
     ).toThrow(/500 characters/);
   });
 
+  it("validates framing and trailing footage independently", () => {
+    const rendering = processingConfigurationSchema.shape.rendering;
+    const base = {
+      framingMode: "fit_blur",
+      sceneThreshold: 0.3,
+      faceSampleIntervalMs: 500,
+      captionPreset: "clean-lower-third-v1",
+    };
+    expect(rendering.parse(base).trailingFootageMs).toBe(1_500);
+    expect(rendering.parse(base).centerCropScale).toBe(0.75);
+    for (const centerCropScale of [0.5, 0.63, 0.75, 1]) {
+      expect(
+        rendering.parse({ ...base, centerCropScale }).centerCropScale,
+      ).toBe(centerCropScale);
+    }
+    for (const centerCropScale of [0, 0.49, 1.01, NaN, Infinity]) {
+      expect(() => rendering.parse({ ...base, centerCropScale })).toThrow();
+    }
+    for (const trailingFootageMs of [0, 1_200, 3_000]) {
+      expect(
+        rendering.parse({ ...base, trailingFootageMs }).trailingFootageMs,
+      ).toBe(trailingFootageMs);
+    }
+    for (const trailingFootageMs of [-1, 3_001, 1.5]) {
+      expect(() => rendering.parse({ ...base, trailingFootageMs })).toThrow();
+    }
+    expect(
+      rendering.parse({ ...base, framingMode: "center_crop" }).framingMode,
+    ).toBe("center_crop");
+  });
+
   it("enforces processing configuration relationships", () => {
     const configuration = {
       transcription: {

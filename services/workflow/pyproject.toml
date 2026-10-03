@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Internal FastAPI and LangGraph workflow service for Greenlight"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  # faster-whisper 1.2.x passes metadata_errors to av.open; PyAV 19 removed it.
+  "av>=18.1,<19",
   "cryptography>=45,<47",
   "fastapi>=0.116,<1",
   "faster-whisper>=1.2,<2",

@@ -109,7 +109,9 @@ class Settings(BaseSettings):
     selection_silence_gap_ms: int = Field(default=700, ge=100, le=10_000)
     selection_boundary_window_words: int = Field(default=12, ge=0, le=100)
     selection_overlap_threshold: float = Field(default=0.85, ge=0.5, le=1.0)
-    framing_mode: str = "center_crop"
+    framing_mode: str = "fit_blur"
+    center_crop_scale: float = Field(default=0.75, ge=0.5, le=1)
+    trailing_footage_ms: int = Field(default=1_500, ge=0, le=3_000)
     scene_threshold: float = Field(default=0.3, ge=0.01, le=1.0)
     face_sample_interval_ms: int = Field(default=500, ge=100, le=5_000)
     mediapipe_face_detector_model: Path | None = None
@@ -224,8 +226,8 @@ class Settings(BaseSettings):
             raise ValueError("CANDIDATE_WARNING_THRESHOLD cannot exceed the hard ceiling")
         if self.youtube_upload_chunk_size_bytes % (256 * 1024) != 0:
             raise ValueError("YOUTUBE_UPLOAD_CHUNK_SIZE_BYTES must be a multiple of 256 KiB")
-        if self.framing_mode not in {"center_crop", "single_face_tracking"}:
-            raise ValueError("FRAMING_MODE must be center_crop or single_face_tracking")
+        if self.framing_mode not in {"center_crop", "single_face_tracking", "fit_blur"}:
+            raise ValueError("FRAMING_MODE must be fit_blur, center_crop or single_face_tracking")
         if self.framing_mode == "single_face_tracking":
             model_path = self.mediapipe_face_detector_model
             if model_path is None or not model_path.resolve().is_file():

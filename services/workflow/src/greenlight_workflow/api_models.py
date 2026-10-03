@@ -28,6 +28,13 @@ class ExecutorStatus(APIModel):
     global_paused: bool
 
 
+class SourceResetResponse(APIModel):
+    source_id: UUID
+    deleted_runs: int = Field(ge=0)
+    deleted_clips: int = Field(ge=0)
+    warning: str | None = None
+
+
 class WorkflowControlResponse(APIModel):
     processing_paused: bool
     paused_at: datetime | None
@@ -77,7 +84,9 @@ class SelectionConfigurationResponse(APIModel):
 
 
 class RenderingConfigurationResponse(APIModel):
-    framing_mode: Literal["center_crop", "single_face_tracking"]
+    framing_mode: Literal["center_crop", "single_face_tracking", "fit_blur"]
+    center_crop_scale: float = Field(default=0.75, ge=0.5, le=1)
+    trailing_footage_ms: int = Field(default=1_500, ge=0, le=3_000)
     scene_threshold: float
     face_sample_interval_ms: int
     caption_preset: Literal["clean-lower-third-v1"]

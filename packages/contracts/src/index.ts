@@ -282,7 +282,9 @@ export const processingConfigurationSchema = z
       hardCeiling: z.number().int().min(1).max(100_000),
     }),
     rendering: z.object({
-      framingMode: z.enum(["center_crop", "single_face_tracking"]),
+      framingMode: z.enum(["center_crop", "single_face_tracking", "fit_blur"]),
+      centerCropScale: z.number().min(0.5).max(1).default(0.75),
+      trailingFootageMs: z.number().int().min(0).max(3_000).default(1_500),
       sceneThreshold: z.number().min(0.01).max(1),
       faceSampleIntervalMs: z.number().int().min(100).max(5_000),
       captionPreset: z.literal("clean-lower-third-v1"),
@@ -330,3 +332,10 @@ export const processingConfigurationUpdateSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
   configuration: processingConfigurationSchema,
 });
+export const sourceResetResponseSchema = z.object({
+  sourceId: z.string().uuid(),
+  deletedRuns: z.number().int().nonnegative(),
+  deletedClips: z.number().int().nonnegative(),
+  warning: z.string().nullable(),
+});
+export type SourceResetResponse = z.infer<typeof sourceResetResponseSchema>;

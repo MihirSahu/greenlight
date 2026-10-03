@@ -19,6 +19,56 @@ from greenlight_workflow.runtime import (
 )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "busy", "missing", "unauthorized"])
+async def test_delete_source_runs_api(outcome):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from greenlight_workflow.repository import SourceNotFoundError
+
+    runtime = FakeRuntime()
+    source_id = uuid4()
+    delete = AsyncMock(
+        return_value={
+            "sourceId": str(source_id),
+            "deletedRuns": 2,
+            "deletedClips": 34,
+            "warning": None,
+        }
+    )
+    if outcome == "busy":
+        delete.side_effect = InvalidWorkflowTransitionError("Worker busy")
+    elif outcome == "missing":
+        delete.side_effect = SourceNotFoundError(str(source_id))
+    runtime.source_reset = SimpleNamespace(delete_clips=delete)
+    app = create_app(
+        Settings(
+            workflow_executor_enabled=False, workflow_service_token="test-token-for-source-reset"
+        ),
+        runtime,
+    )
+    async with app_client(app) as client:
+        response = await client.delete(
+            f"/v1/sources/{source_id}/runs",
+            headers=(
+                {}
+                if outcome == "unauthorized"
+                else {"x-greenlight-token": "test-token-for-source-reset"}
+            ),
+        )
+    assert (
+        response.status_code
+        == {"ok": 200, "busy": 409, "missing": 404, "unauthorized": 401}[outcome]
+    )
+    if outcome == "unauthorized":
+        delete.assert_not_awaited()
+    else:
+        delete.assert_awaited_once_with(source_id)
+    if outcome == "ok":
+        assert response.json()["deletedClips"] == 34
+
+
 class FakeRepository:
     def __init__(self, healthy: bool = True) -> None:
         self.healthy = healthy
@@ -450,6 +500,9 @@ async def test_run_creation_persists_materialized_effective_configuration() -> N
 
     assert response.status_code == 201
     assert runtime.repository.created_configuration is not None
+    assert runtime.repository.created_configuration["clipPolicyVersion"] == 2
+    assert runtime.repository.created_configuration["mediaPolicyVersion"] == 2
+    assert runtime.repository.created_configuration["framingPolicyVersion"] == 3
     assert runtime.repository.created_configuration["selection"]["model"] == "example"
     assert runtime.repository.created_configuration["transcription"]["model"] == "large-v3"
 

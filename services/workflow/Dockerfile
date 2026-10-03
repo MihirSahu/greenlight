@@ -11,7 +11,8 @@ WORKDIR /app
 COPY services/workflow/pyproject.toml services/workflow/pyproject.toml
 COPY services/workflow/src services/workflow/src
 RUN pip install --no-cache-dir ./services/workflow \
-    && python -c "import mediapipe as mp; assert mp.tasks.vision.FaceDetectorOptions"
+    && python -c "import mediapipe as mp; assert mp.tasks.vision.FaceDetectorOptions" \
+    && python -m greenlight_workflow.transcription_smoke
 RUN groupadd --system --gid 1001 greenlight \
     && useradd --system --uid 1001 --gid greenlight greenlight \
     && mkdir -p /data/work /data/output /models \
@@ -24,7 +25,8 @@ CMD ["uvicorn", "greenlight_workflow.main:app", "--host", "0.0.0.0", "--port", "
 
 FROM cpu AS dev
 USER root
-RUN pip install --no-cache-dir -e './services/workflow[dev]'
+RUN pip install --no-cache-dir -e './services/workflow[dev]' \
+    && python -m greenlight_workflow.transcription_smoke
 USER greenlight
 CMD ["python", "-m", "greenlight_workflow.dev"]
 
@@ -41,7 +43,8 @@ WORKDIR /app
 COPY services/workflow/pyproject.toml services/workflow/pyproject.toml
 COPY services/workflow/src services/workflow/src
 RUN pip install --no-cache-dir ./services/workflow \
-    && python -c "import mediapipe as mp; assert mp.tasks.vision.FaceDetectorOptions"
+    && python -c "import mediapipe as mp; assert mp.tasks.vision.FaceDetectorOptions" \
+    && python -m greenlight_workflow.transcription_smoke
 RUN groupadd --system --gid 1001 greenlight \
     && useradd --system --uid 1001 --gid greenlight greenlight \
     && mkdir -p /data/work /data/output /models \

@@ -11,9 +11,76 @@ from psycopg.types.json import Jsonb
 import greenlight_workflow.repository as repository_module
 from greenlight_workflow.repository import (
     InvalidWorkflowTransitionError,
+    SourceNotFoundError,
     WorkflowRepository,
     serialize_run,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["busy", "missing", "running", None])
+async def test_source_reset_is_scoped_and_blocks_unsafe_states(blocked):
+    from psycopg.sql import Composable
+
+    repository = WorkflowRepository("postgresql://unused")
+    source_id, run_id, clip_id = uuid4(), uuid4(), uuid4()
+
+    class ResetConnection(FakeConnection):
+        async def execute(self, query, parameters=None):
+            query = query.as_string() if isinstance(query, Composable) else query
+            self.calls.append((query, parameters))
+            if "pg_try_advisory_xact_lock" in query:
+                return ResultCursor({"acquired": blocked != "busy"})
+            if query.startswith("SELECT id FROM sources"):
+                return ResultCursor(None if blocked == "missing" else {"id": source_id})
+            if query.startswith("SELECT id, thread_id"):
+                return ResultCursor(
+                    {
+                        "id": run_id,
+                        "thread_id": f"workflow-{run_id}",
+                        "status": "running" if blocked == "running" else "waiting_for_review",
+                    }
+                )
+            if query.startswith("SELECT id FROM clip_candidates"):
+                return ResultCursor({"id": clip_id})
+            return ResultCursor(None)
+
+    connection = ResetConnection()
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield connection
+
+    repository._connection = fake_connection
+
+    async def reset():
+        async with repository.delete_source_runs(
+            source_id, lock_key=123, checkpoint_schema="langgraph"
+        ) as result:
+            assert result["clipIds"] == [str(clip_id)]
+            assert result["deletedRuns"] == 1
+
+    if blocked:
+        with pytest.raises(
+            SourceNotFoundError if blocked == "missing" else InvalidWorkflowTransitionError
+        ):
+            await reset()
+        assert not any(q.startswith("DELETE") for q, _ in connection.calls)
+    else:
+        await reset()
+        deletes = [(q, p) for q, p in connection.calls if q.startswith("DELETE")]
+        assert len(deletes) == 10
+        for query, params in deletes:
+            assert "WHERE" in query
+            assert params in (([run_id],), ([f"workflow-{run_id}"],), (source_id,))
+            assert not any(
+                name in query
+                for name in (
+                    "configuration_snapshots",
+                    "youtube_oauth_credentials",
+                    "DELETE FROM sources",
+                )
+            )
 
 
 class EmptyCursor:

@@ -19,6 +19,7 @@ from .api_models import (
     ProcessingConfigurationResponse,
     PublicationActionRequest,
     SourceListResponse,
+    SourceResetResponse,
     SourceResponse,
     SourceScanRequest,
     SourceScanResponse,
@@ -32,6 +33,7 @@ from .api_models import (
     YouTubeOAuthCallbackRequest,
     YouTubeOAuthStartResponse,
 )
+from .artifact_store import ArtifactPathError
 from .config import (
     Settings,
     get_settings,
@@ -270,6 +272,31 @@ def create_app(
             "total": len(records),
         }
 
+    @app.delete(
+        "/v1/sources/{source_id}/runs",
+        response_model=SourceResetResponse,
+        dependencies=[Depends(require_internal_token)],
+    )
+    async def delete_source_workflows(
+        source_id: UUID, runtime: RuntimeDependency
+    ) -> dict[str, object]:
+        try:
+            return await runtime.source_reset.delete_clips(source_id)
+        except SourceNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Source not found") from error
+        except InvalidWorkflowTransitionError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except RepositoryUnavailableError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except (OSError, ArtifactPathError, ValueError) as error:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Clip storage could not be safely cleared. "
+                    "Check workflow storage permissions and retry."
+                ),
+            ) from error
+
     @app.get(
         "/v1/workflows",
         response_model=WorkflowRunListResponse,
@@ -354,6 +381,10 @@ def create_app(
                 request_body.config_revision
             )
             effective_configuration = runtime.validate_configuration(snapshot)
+            # Only new runs opt into the new clip policy. Never materialize it on resume.
+            effective_configuration["clipPolicyVersion"] = 2
+            effective_configuration["mediaPolicyVersion"] = 2
+            effective_configuration["framingPolicyVersion"] = 3
             run = await runtime.repository.create_run(
                 source_id,
                 CURRENT_GRAPH_VERSION,

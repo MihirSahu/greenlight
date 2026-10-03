@@ -30,6 +30,7 @@ from .repository import (
 from .retention import ArtifactCleanupSummary, ArtifactRetentionService
 from .scene_metadata import SceneMetadataService
 from .selection import AnalysisRetryableError, AnalysisService
+from .source_reset import SourceResetService
 from .workflow_errors import WorkflowDeferredError, WorkflowUserActionRequiredError
 
 
@@ -60,6 +61,7 @@ class WorkflowRuntime:
         self.analytics = AnalyticsService(self.repository, self.publishing.youtube)
         self.retention = ArtifactRetentionService(settings, self.repository)
         self.scene_metadata = SceneMetadataService(settings)
+        self.source_reset = SourceResetService(settings, self.repository)
         self.scanner = SourceScanner(settings, self.repository)
         self.registry = GraphRegistry()
         self.checkpoints = CheckpointManager(
@@ -194,6 +196,8 @@ class WorkflowRuntime:
         section = effective.get("rendering")
         rendering = dict(section) if isinstance(section, Mapping) else {}
         rendering.setdefault("framingMode", self.settings.framing_mode)
+        rendering.setdefault("centerCropScale", self.settings.center_crop_scale)
+        rendering.setdefault("trailingFootageMs", self.settings.trailing_footage_ms)
         rendering.setdefault("sceneThreshold", self.settings.scene_threshold)
         rendering.setdefault("faceSampleIntervalMs", self.settings.face_sample_interval_ms)
         rendering.setdefault("captionPreset", "clean-lower-third-v1")
@@ -220,6 +224,9 @@ class WorkflowRuntime:
                     "OpenAI transcription requires OPENAI_API_KEY on the workflow service"
                 )
         rendering = effective["rendering"]
+        scale = rendering["centerCropScale"]
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0.5 <= scale <= 1:
+            raise InvalidWorkflowConfigurationError("Center crop zoom must be between 50% and 100%")
         if (
             isinstance(rendering, Mapping)
             and rendering.get("framingMode") == "single_face_tracking"

@@ -178,8 +178,24 @@ def test_run_configuration_materializes_runtime_defaults_once() -> None:
     assert effective["transcription"]["language"] == "en"
     assert effective["selection"]["model"] == "example"
     assert effective["selection"]["hardCeiling"] == 200
-    assert effective["rendering"]["framingMode"] == "center_crop"
+    assert effective["rendering"]["framingMode"] == "fit_blur"
     assert "transcription" not in snapshot
+    assert "clipPolicyVersion" not in effective
+    assert "framingPolicyVersion" not in effective
+    assert effective["rendering"]["trailingFootageMs"] == 1500
+    assert effective["rendering"]["centerCropScale"] == 0.75
+
+
+def test_center_crop_zoom_is_materialized_validated_and_frozen() -> None:
+    runtime = WorkflowRuntime(Settings(_env_file=None, center_crop_scale=0.6))
+    snapshot = {"rendering": {"framingMode": "center_crop", "centerCropScale": 0.82}}
+    effective = runtime.validate_configuration(snapshot)
+    snapshot["rendering"]["centerCropScale"] = 0.5
+    assert effective["rendering"]["centerCropScale"] == 0.82
+    assert runtime.validate_configuration({})["rendering"]["centerCropScale"] == 0.6
+    for scale in [0.49, 1.01, True, "bad", float("nan")]:
+        with pytest.raises(InvalidWorkflowConfigurationError, match="zoom"):
+            runtime.validate_configuration({"rendering": {"centerCropScale": scale}})
 
 
 def test_openai_transcription_validation_and_immutable_provider() -> None:
