@@ -19,17 +19,29 @@ from .artifact_store import (
     configuration_hash,
     sha256_bytes,
 )
+from .clip_endings import (
+    ENDPOINT_PROMPT_VERSION,
+    EndpointReviewer,
+    endpoint_context,
+    trailing_end_ms,
+)
 from .config import Settings
 from .graph.state import WorkflowState
 from .http_retry import retry_after_seconds
-from .ingestion import SourceValidationError, sha256_file
-from .media_timeline import MediaTimelineError, primary_video_timeline_range_ms
+from .ingestion import SourceValidationError, select_analysis_audio_stream, sha256_file
+from .media_timeline import (
+    MediaTimelineError,
+    primary_video_timeline_range_ms,
+    stream_timeline_range_ms,
+)
 from .repository import WorkflowRepository
+from .scene_detection import detect_scenes
 from .workflow_errors import WorkflowUserActionRequiredError
 
 CHUNK_MANIFEST_SCHEMA_VERSION = 1
 SELECTION_RESPONSE_SCHEMA_VERSION = 1
-SELECTION_PROCESSOR_CONTRACT_VERSION = 2
+SELECTION_PROCESSOR_CONTRACT_VERSION = 3
+LEGACY_SELECTION_PROCESSOR_CONTRACT_VERSION = 2
 
 
 class AnalysisRetryableError(RuntimeError):
@@ -123,9 +135,7 @@ class OpenAISelectionClient:
                         delay = 0.5 * (2**attempt)
                     await asyncio.sleep(delay)
         retry_after = (
-            last_error.retry_after_seconds
-            if isinstance(last_error, AnalysisRetryableError)
-            else 5
+            last_error.retry_after_seconds if isinstance(last_error, AnalysisRetryableError) else 5
         )
         raise AnalysisRetryableError(
             f"Transcript analysis failed: {last_error}",
@@ -147,9 +157,12 @@ class SelectionConfig:
     overlap_threshold: float
     warning_threshold: int
     hard_ceiling: int
+    clip_policy_version: int = 1
+    trailing_footage_ms: int = 0
+    scene_threshold: float = 0.3
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "provider": self.provider,
             "model": self.model,
             "promptRevision": self.prompt_revision,
@@ -162,8 +175,17 @@ class SelectionConfig:
             "overlapThreshold": self.overlap_threshold,
             "warningThreshold": self.warning_threshold,
             "hardCeiling": self.hard_ceiling,
-            "processorContractVersion": SELECTION_PROCESSOR_CONTRACT_VERSION,
+            "processorContractVersion": LEGACY_SELECTION_PROCESSOR_CONTRACT_VERSION,
         }
+        if self.clip_policy_version == 2:
+            result.update(
+                processorContractVersion=SELECTION_PROCESSOR_CONTRACT_VERSION,
+                clipPolicyVersion=2,
+                endpointPromptRevision=ENDPOINT_PROMPT_VERSION,
+                trailingFootageMs=self.trailing_footage_ms,
+                sceneThreshold=self.scene_threshold,
+            )
+        return result
 
 
 class AnalysisService:
@@ -176,11 +198,12 @@ class AnalysisService:
         self._settings = settings
         self._repository = repository
         self._store = ArtifactStore(settings.work_root)
+        self._endpoint_reviewer = EndpointReviewer(
+            settings.openai_api_key.get_secret_value(), self._store
+        )
         self._owned_client: OpenAISelectionClient | None
         if client is None:
-            self._owned_client = OpenAISelectionClient(
-                settings.openai_api_key.get_secret_value()
-            )
+            self._owned_client = OpenAISelectionClient(settings.openai_api_key.get_secret_value())
             self._client: SelectionClient = self._owned_client
         else:
             self._owned_client = None
@@ -352,12 +375,21 @@ class AnalysisService:
                         "rawResponseArtifactPath": str(row["path"]),
                     }
                 )
+        technical = state.get("source_technical_metadata", inputs.get("technical_metadata"))
         try:
-            video_timeline_range = primary_video_timeline_range_ms(
-                state.get("source_technical_metadata", inputs.get("technical_metadata"))
-            )
+            video_timeline_range = primary_video_timeline_range_ms(technical)
         except MediaTimelineError as error:
             raise SourceValidationError(str(error)) from error
+        if config.clip_policy_version == 2:
+            await self._complete_endings(
+                proposals,
+                words,
+                config,
+                {**inputs, "technical_metadata": technical},
+                run_id,
+                source_id,
+                execution_fence,
+            )
         candidates, decisions = evaluate_candidates(
             proposals,
             words,
@@ -411,10 +443,126 @@ class AnalysisService:
         return {
             "selection_finalized": True,
             "preview_candidate_count": len(candidates),
-            "candidate_hard_ceiling": state.get(
-                "candidate_hard_ceiling", config.hard_ceiling
-            ),
+            "candidate_hard_ceiling": state.get("candidate_hard_ceiling", config.hard_ceiling),
         }
+
+    async def _complete_endings(
+        self,
+        proposals: list[dict[str, Any]],
+        words: Sequence[Mapping[str, Any]],
+        config: SelectionConfig,
+        inputs: Mapping[str, Any],
+        run_id: UUID,
+        source_id: UUID,
+        execution_fence: int,
+    ) -> None:
+        if not proposals:
+            return
+        technical = inputs["technical_metadata"]
+        configuration = inputs["configuration"]
+        audio = select_analysis_audio_stream(
+            technical, configuration.get("transcription", {}).get("audioStreamIndex")
+        )
+        try:
+            video_start, video_end = primary_video_timeline_range_ms(technical)
+            audio_start, audio_end = stream_timeline_range_ms(technical, audio.stream_index)
+        except MediaTimelineError as error:
+            raise SourceValidationError(str(error)) from error
+        media_start, media_end = max(video_start, audio_start), min(video_end, audio_end)
+        source_root = self._settings.source_root.resolve()
+        source_path = (source_root / str(inputs["original_path"])).resolve(strict=True)
+        if not source_path.is_relative_to(source_root) or not source_path.is_file():
+            raise SourceValidationError("The registered source path is outside SOURCE_ROOT")
+        before = source_path.stat()
+        if (
+            before.st_size != int(inputs["file_size_bytes"])
+            or await sha256_file(source_path) != inputs["content_hash"]
+        ):
+            raise SourceValidationError("The registered source content changed")
+        for proposal in proposals:
+            try:
+                raw_start, raw_end = int(proposal["startWordIndex"]), int(proposal["endWordIndex"])
+                if not (
+                    0
+                    <= int(proposal["chunkStartWordIndex"])
+                    <= raw_start
+                    < raw_end
+                    <= int(proposal["chunkEndWordIndex"])
+                    <= len(words)
+                ):
+                    continue  # The regular validator records invalid input bounds.
+            except (KeyError, TypeError, ValueError):
+                continue
+            start, _ = align_boundaries(
+                words,
+                raw_start,
+                raw_end,
+                window=config.boundary_window_words,
+                silence_gap_ms=config.silence_gap_ms,
+            )
+            start_ms = _word_time(words[start], "startMs")
+            latest_end = min(media_end, start_ms + config.max_duration_ms)
+            if start_ms < media_start or _word_time(words[raw_end - 1], "endMs") > latest_end:
+                proposal["endpointRejection"] = (
+                    "Selected dialogue exceeds media coverage or maximum duration"
+                )
+                continue
+            review = await self._endpoint_reviewer.review(
+                model=config.model,
+                transcript_checksum=str(inputs["checksum"]),
+                context=endpoint_context(words, start, raw_end, latest_end_ms=latest_end),
+            )
+            await self._repository.persist_processing_artifact(
+                run_id=run_id,
+                source_id=source_id,
+                execution_fence=execution_fence,
+                artifact_type="endpoint_review",
+                artifact_path=review.path,
+                checksum=review.checksum,
+                producing_stage="analyzer",
+                configuration_hash=review.configuration_hash,
+                metadata={"startWordIndex": start, "proposedEndWordIndex": raw_end},
+                event_type="candidate_endpoint_reviewed",
+            )
+            proposal["endpointReview"] = {"artifactPath": review.path, "reason": review.reason}
+            if review.end_word_index is None:
+                proposal["endpointRejection"] = review.reason
+                continue
+            end = review.end_word_index
+            speech_end = _word_time(words[end - 1], "endMs")
+            next_word = _word_time(words[end], "startMs") if end < len(words) else None
+            render_end = trailing_end_ms(
+                speech_end,
+                requested_ms=config.trailing_footage_ms,
+                next_word_start_ms=next_word,
+                media_end_ms=media_end,
+                maximum_end_ms=latest_end,
+            )
+            if render_end > speech_end:
+                scan_start = max(media_start, speech_end - 250)
+                cuts = await detect_scenes(
+                    self._settings.ffmpeg_path,
+                    source_path,
+                    scan_start,
+                    render_end,
+                    config.scene_threshold,
+                    int(technical["primaryVideoStreamIndex"]),
+                    video_start,
+                )
+                render_end = trailing_end_ms(
+                    speech_end,
+                    requested_ms=config.trailing_footage_ms,
+                    next_word_start_ms=next_word,
+                    media_end_ms=media_end,
+                    maximum_end_ms=latest_end,
+                    scene_cuts_ms=[scan_start + cut for cut in cuts],
+                )
+            proposal.update(
+                verifiedStartWordIndex=start, verifiedEndWordIndex=end, renderEndMs=render_end
+            )
+        after = source_path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise SourceValidationError("The source changed during endpoint verification")
 
     def volume_guard(self, state: WorkflowState) -> dict[str, Any] | None:
         manifest = self._load_chunk_manifest(state)
@@ -461,7 +609,11 @@ def selection_config(configuration: object, settings: Settings) -> SelectionConf
     values = configuration if isinstance(configuration, Mapping) else {}
     raw = values.get("selection")
     section = raw if isinstance(raw, Mapping) else {}
+    rendering = values.get("rendering", {})
+    if not isinstance(rendering, Mapping):
+        raise SourceValidationError("The render configuration is invalid")
     try:
+        policy = int(values.get("clipPolicyVersion", 1))
         result = SelectionConfig(
             provider="openai",
             model=str(section.get("model", settings.selection_model)).strip(),
@@ -474,15 +626,9 @@ def selection_config(configuration: object, settings: Settings) -> SelectionConf
             chunk_overlap_words=int(
                 section.get("chunkOverlapWords", settings.selection_chunk_overlap_words)
             ),
-            min_duration_ms=int(
-                section.get("minDurationMs", settings.clip_min_duration_ms)
-            ),
-            max_duration_ms=int(
-                section.get("maxDurationMs", settings.clip_max_duration_ms)
-            ),
-            silence_gap_ms=int(
-                section.get("silenceGapMs", settings.selection_silence_gap_ms)
-            ),
+            min_duration_ms=int(section.get("minDurationMs", settings.clip_min_duration_ms)),
+            max_duration_ms=int(section.get("maxDurationMs", settings.clip_max_duration_ms)),
+            silence_gap_ms=int(section.get("silenceGapMs", settings.selection_silence_gap_ms)),
             boundary_window_words=int(
                 section.get("boundaryWindowWords", settings.selection_boundary_window_words)
             ),
@@ -493,11 +639,21 @@ def selection_config(configuration: object, settings: Settings) -> SelectionConf
                 section.get("warningThreshold", settings.candidate_warning_threshold)
             ),
             hard_ceiling=int(section.get("hardCeiling", settings.candidate_hard_ceiling)),
+            clip_policy_version=policy,
+            trailing_footage_ms=int(
+                rendering.get("trailingFootageMs", settings.trailing_footage_ms)
+            )
+            if policy == 2
+            else 0,
+            scene_threshold=float(rendering.get("sceneThreshold", settings.scene_threshold)),
         )
     except (TypeError, ValueError) as error:
         raise SourceValidationError("The transcript selection configuration is invalid") from error
     if (
-        not result.model
+        result.clip_policy_version not in {1, 2}
+        or not 0 <= result.trailing_footage_ms <= 3_000
+        or not 0.01 <= result.scene_threshold <= 1
+        or not result.model
         or not result.prompt_revision
         or result.chunk_size_words < 200
         or result.chunk_overlap_words < 0
@@ -576,22 +732,45 @@ def evaluate_candidates(
         except (KeyError, TypeError, ValueError):
             decisions.append({**decision, "accepted": False, "reason": "invalid_word_indices"})
             continue
-        if not (chunk_start <= raw_start < raw_end <= chunk_end <= len(words)):
+        if not (0 <= chunk_start <= raw_start < raw_end <= chunk_end <= len(words)):
             decisions.append({**decision, "accepted": False, "reason": "out_of_chunk_range"})
             continue
-        start, end = align_boundaries(
-            words,
-            raw_start,
-            raw_end,
-            window=config.boundary_window_words,
-            silence_gap_ms=config.silence_gap_ms,
-        )
+        if config.clip_policy_version == 2:
+            decision["endpointReview"] = proposal.get("endpointReview")
+            if proposal.get("endpointRejection"):
+                decisions.append(
+                    {
+                        **decision,
+                        "accepted": False,
+                        "reason": "incomplete_ending",
+                        "detail": proposal["endpointRejection"],
+                    }
+                )
+                continue
+            if "verifiedEndWordIndex" not in proposal:
+                raise SourceValidationError("A candidate is missing semantic endpoint verification")
+            start, end = (
+                int(proposal["verifiedStartWordIndex"]),
+                int(proposal["verifiedEndWordIndex"]),
+            )
+            if not (0 <= start <= raw_start < raw_end <= end <= len(words)):
+                raise SourceValidationError("A verified endpoint has invalid bounds")
+        else:
+            start, end = align_boundaries(
+                words,
+                raw_start,
+                raw_end,
+                window=config.boundary_window_words,
+                silence_gap_ms=config.silence_gap_ms,
+            )
         start_ms = _word_time(words[start], "startMs")
-        end_ms = _word_time(words[end - 1], "endMs")
+        speech_end_ms = _word_time(words[end - 1], "endMs")
+        end_ms = int(proposal["renderEndMs"]) if config.clip_policy_version == 2 else speech_end_ms
+        if end_ms < speech_end_ms:
+            raise SourceValidationError("The video interval truncates selected dialogue")
         duration = end_ms - start_ms
         if video_timeline_range_ms is not None and (
-            start_ms < video_timeline_range_ms[0]
-            or end_ms > video_timeline_range_ms[1]
+            start_ms < video_timeline_range_ms[0] or end_ms > video_timeline_range_ms[1]
         ):
             decisions.append(
                 {
@@ -629,7 +808,7 @@ def evaluate_candidates(
         if not selection_reason or not hook:
             decisions.append({**decision, "accepted": False, "reason": "missing_rationale"})
             continue
-        candidate = {
+        candidate: dict[str, Any] = {
             "startWordIndex": start,
             "endWordIndex": end,
             "startMs": start_ms,
@@ -657,6 +836,13 @@ def evaluate_candidates(
                 "deduplicationThreshold": config.overlap_threshold,
             },
         }
+        if config.clip_policy_version == 2:
+            candidate["boundaryMetadata"].update(
+                speechEndMs=speech_end_ms,
+                trailingFootageMs=end_ms - speech_end_ms,
+                endpointReview=proposal["endpointReview"],
+                clipPolicyVersion=2,
+            )
         duplicate = next(
             (
                 prior
@@ -866,11 +1052,21 @@ def _config_from_manifest(manifest: Mapping[str, Any]) -> SelectionConfig:
     raw = manifest.get("configuration")
     if not isinstance(raw, Mapping):
         raise SourceValidationError("The transcript chunk configuration is invalid")
-    if raw.get("processorContractVersion") != SELECTION_PROCESSOR_CONTRACT_VERSION:
+    if raw.get("processorContractVersion") not in {
+        LEGACY_SELECTION_PROCESSOR_CONTRACT_VERSION,
+        SELECTION_PROCESSOR_CONTRACT_VERSION,
+    }:
         raise SourceValidationError(
             "The transcript-selection processor contract is no longer supported; "
             "start a new workflow run"
         )
+    if raw["processorContractVersion"] == SELECTION_PROCESSOR_CONTRACT_VERSION and (
+        raw.get("clipPolicyVersion") != 2
+        or raw.get("endpointPromptRevision") != ENDPOINT_PROMPT_VERSION
+        or not isinstance(raw.get("trailingFootageMs"), int)
+        or not 0 <= raw["trailingFootageMs"] <= 3_000
+    ):
+        raise SourceValidationError("The recorded clip-ending policy is not supported")
     try:
         return SelectionConfig(
             provider=str(raw["provider"]),
@@ -885,6 +1081,11 @@ def _config_from_manifest(manifest: Mapping[str, Any]) -> SelectionConfig:
             overlap_threshold=float(raw["overlapThreshold"]),
             warning_threshold=int(raw["warningThreshold"]),
             hard_ceiling=int(raw["hardCeiling"]),
+            clip_policy_version=2
+            if raw["processorContractVersion"] == SELECTION_PROCESSOR_CONTRACT_VERSION
+            else 1,
+            trailing_footage_ms=int(raw.get("trailingFootageMs", 0)),
+            scene_threshold=float(raw.get("sceneThreshold", 0.3)),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise SourceValidationError("The transcript chunk configuration is invalid") from error
@@ -894,16 +1095,17 @@ def _render_config(configuration: object, settings: Settings) -> dict[str, objec
     values = configuration if isinstance(configuration, Mapping) else {}
     raw = values.get("rendering")
     section = raw if isinstance(raw, Mapping) else {}
-    framing_mode = str(section.get("framingMode", settings.framing_mode))
+    policy = values.get("clipPolicyVersion", 1)
+    framing_mode = str(
+        section.get("framingMode", settings.framing_mode if policy == 2 else "center_crop")
+    )
     try:
         scene_threshold = float(section.get("sceneThreshold", settings.scene_threshold))
-        sample_interval = int(
-            section.get("faceSampleIntervalMs", settings.face_sample_interval_ms)
-        )
+        sample_interval = int(section.get("faceSampleIntervalMs", settings.face_sample_interval_ms))
     except (TypeError, ValueError) as error:
         raise SourceValidationError("The render configuration is invalid") from error
     if (
-        framing_mode not in {"center_crop", "single_face_tracking"}
+        framing_mode not in {"center_crop", "single_face_tracking", "fit_blur"}
         or not 0.01 <= scene_threshold <= 1
         or not 100 <= sample_interval <= 5_000
     ):
@@ -932,6 +1134,24 @@ def _render_config(configuration: object, settings: Settings) -> dict[str, objec
         "preview": {"width": 360, "height": 640, "crf": 28},
         "final": {"width": 1080, "height": 1920, "crf": 20},
     }
+    if policy == 2:
+        result["clipPolicyVersion"] = 2
+    if values.get("framingPolicyVersion") in {2, 3} and framing_mode == "center_crop":
+        # Freeze the preset's zoom in each candidate; historical runs keep full crop.
+        scale = (
+            section.get("centerCropScale", 0.75) if values["framingPolicyVersion"] == 3 else 0.75
+        )
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0.5 <= scale <= 1:
+            raise SourceValidationError("Center crop zoom must be between 50% and 100%")
+        result["centerCropScale"] = float(scale)
+    if values.get("mediaPolicyVersion") == 2:
+        result.update(
+            mediaPolicyVersion=2,
+            subtitleLanguage="en",
+            subtitleModel=selection_config(values, settings).model,
+            audioChannels=2,
+            audioSampleRate=48_000,
+        )
     if model_checksum is not None and mediapipe_version is not None:
         result["faceDetectorModelChecksum"] = model_checksum
         result["mediaPipeVersion"] = mediapipe_version

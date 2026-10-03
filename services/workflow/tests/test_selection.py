@@ -210,7 +210,7 @@ def test_validation_rejects_spans_outside_the_primary_video_timeline() -> None:
 def test_selection_defaults_are_materialized_from_settings() -> None:
     settings = Settings(selection_model="gpt-5.6-terra", candidate_hard_ceiling=300)
 
-    result = selection_config({}, settings)
+    result = selection_config({"clipPolicyVersion": 2}, settings)
 
     assert result.model == "gpt-5.6-terra"
     assert result.hard_ceiling == 300
@@ -227,7 +227,7 @@ def test_face_model_identity_is_frozen_in_render_configuration(tmp_path) -> None
         mediapipe_face_detector_model=model,
     )
 
-    result = _render_config({}, settings)
+    result = _render_config({"clipPolicyVersion": 2}, settings)
 
     assert result["faceDetectorModelChecksum"] == hashlib.sha256(
         b"immutable-model"
