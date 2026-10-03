@@ -1,12 +1,75 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Play, ScanSearch } from "lucide-react";
+import { Play, ScanSearch, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-import type { SourceScanResponse } from "@greenlight/contracts";
+import type {
+  SourceScanResponse,
+  SourceResetResponse,
+} from "@greenlight/contracts";
 
 import { Button } from "@/components/ui/button";
+
+export function DeleteSourceClipsButton({
+  sourceId,
+  sourceName,
+}: {
+  sourceId: string;
+  sourceName: string;
+}) {
+  const router = useRouter();
+  const client = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: async () => {
+      const response = await fetch(`/api/sources/${sourceId}/runs`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      if (!response.ok)
+        return readFailure(response, "Could not delete these clips.");
+      return (await response.json()) as SourceResetResponse;
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries();
+      router.refresh();
+    },
+  });
+  return (
+    <div className="flex flex-col items-end gap-2">
+      <Button
+        size="sm"
+        variant="outline"
+        className="text-[#f05b70]"
+        disabled={mutation.isPending}
+        aria-label={`Delete clips from ${sourceName}`}
+        onClick={() => {
+          if (
+            window.confirm(
+              `Delete all clips and run/review/publication history for “${sourceName}”?\n\nThe original video, saved Settings, and reusable processing caches are kept. Already uploaded YouTube videos are not deleted.\n\nAfterward, save your Settings and click Start to regenerate. This cannot be undone.`,
+            )
+          ) {
+            mutation.mutate();
+          }
+        }}
+      >
+        <Trash2 className="size-3.5" />
+        {mutation.isPending ? "Deleting…" : "Delete clips"}
+      </Button>
+      {mutation.error || mutation.data?.warning ? (
+        <p role="alert" className="max-w-64 text-right text-xs text-[#f05b70]">
+          {mutation.error?.message ?? mutation.data?.warning}
+        </p>
+      ) : null}
+      {mutation.isSuccess && !mutation.data.warning ? (
+        <p role="status" className="max-w-64 text-right text-xs text-[#9aa1ae]">
+          Clips deleted. Ready to start again.
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 async function readFailure(
   response: Response,

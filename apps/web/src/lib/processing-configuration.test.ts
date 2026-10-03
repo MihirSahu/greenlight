@@ -32,6 +32,8 @@ const serviceDefaults: ProcessingConfiguration = {
   },
   rendering: {
     framingMode: "single_face_tracking",
+    centerCropScale: 0.75,
+    trailingFootageMs: 1_500,
     sceneThreshold: 0.25,
     faceSampleIntervalMs: 400,
     captionPreset: "clean-lower-third-v1",
@@ -39,6 +41,44 @@ const serviceDefaults: ProcessingConfiguration = {
 };
 
 describe("processing configuration merging", () => {
+  it("preserves zoom through saving and changing framing modes", () => {
+    const selected = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { framingMode: "center_crop", centerCropScale: 0.63 },
+    });
+    const full = mergeProcessingConfiguration(serviceDefaults, {
+      ...selected,
+      rendering: { ...selected.rendering, framingMode: "fit_blur" },
+    });
+    const restored = mergeProcessingConfiguration(serviceDefaults, {
+      ...JSON.parse(JSON.stringify(full)),
+      rendering: { ...full.rendering, framingMode: "center_crop" },
+    });
+    expect(restored.rendering.centerCropScale).toBe(0.63);
+    expect(
+      mergeProcessingConfiguration(serviceDefaults, {}).rendering
+        .centerCropScale,
+    ).toBe(0.75);
+  });
+  it("round-trips full-frame and trailing settings without rewriting explicit legacy framing", () => {
+    const selected = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { framingMode: "fit_blur", trailingFootageMs: 1_200 },
+    });
+    expect(
+      mergeProcessingConfiguration(
+        serviceDefaults,
+        JSON.parse(JSON.stringify(selected)),
+      ),
+    ).toEqual(selected);
+    const legacy = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { framingMode: "center_crop" },
+    });
+    expect(legacy.rendering.framingMode).toBe("center_crop");
+    expect(legacy.rendering.trailingFootageMs).toBe(1_500);
+    const zero = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { trailingFootageMs: 0 },
+    });
+    expect(zero.rendering.trailingFootageMs).toBe(0);
+  });
   it("preserves workflow-service defaults when a snapshot omits fields", () => {
     const configuration = mergeProcessingConfiguration(serviceDefaults, {
       selection: { hardCeiling: 150 },

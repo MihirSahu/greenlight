@@ -11,6 +11,7 @@ import {
 } from "@/components/dashboard-primitives";
 import {
   ScanSourcesButton,
+  DeleteSourceClipsButton,
   StartSourceButton,
 } from "@/components/source-controls";
 import { Button } from "@/components/ui/button";
@@ -91,7 +92,7 @@ export default async function SourcesPage({
             New workflows cannot be started: {configurationError}
           </p>
         ) : null}
-        <div className="hidden grid-cols-[minmax(0,2fr)_140px_110px_130px_100px] border-b border-[#2b303b] py-4 text-xs font-bold tracking-[0.1em] text-[#777f8d] uppercase lg:grid">
+        <div className="hidden grid-cols-[minmax(0,2fr)_140px_110px_130px_150px] border-b border-[#2b303b] py-4 text-xs font-bold tracking-[0.1em] text-[#777f8d] uppercase lg:grid">
           <span>Source</span>
           <span>Status</span>
           <span>Size</span>
@@ -102,7 +103,7 @@ export default async function SourcesPage({
           {sources.map((source) => {
             return (
               <article
-                className="grid gap-4 py-5 lg:grid-cols-[minmax(0,2fr)_140px_110px_130px_100px] lg:items-center"
+                className="grid gap-4 py-5 lg:grid-cols-[minmax(0,2fr)_140px_110px_130px_150px] lg:items-center"
                 key={source.id}
               >
                 <Link className="min-w-0" href={`/sources/${source.id}`}>
@@ -125,27 +126,33 @@ export default async function SourcesPage({
                 <span className="text-xs text-[#9aa1ae]">
                   {formatDate(source.createdAt)}
                 </span>
-                {canStartSource(source) ? (
-                  configRevision === null ? (
-                    <Button disabled size="sm" variant="outline">
-                      Config unavailable
-                    </Button>
+                <div className="flex flex-col items-end gap-2">
+                  {canStartSource(source) ? (
+                    configRevision === null ? (
+                      <Button disabled size="sm" variant="outline">
+                        Config unavailable
+                      </Button>
+                    ) : (
+                      <StartSourceButton
+                        label={
+                          source.workflowRunCount > 0 ? "Run again" : "Start"
+                        }
+                        sourceId={source.id}
+                      />
+                    )
                   ) : (
-                    <StartSourceButton
-                      label={
-                        source.workflowRunCount > 0 ? "Run again" : "Start"
-                      }
-                      sourceId={source.id}
-                    />
-                  )
-                ) : (
-                  <Link
-                    className="text-right text-xs font-bold text-[#5f82ff]"
-                    href={`/sources/${source.id}`}
-                  >
-                    OPEN →
-                  </Link>
-                )}
+                    <Link
+                      className="text-right text-xs font-bold text-[#5f82ff]"
+                      href={`/sources/${source.id}`}
+                    >
+                      OPEN →
+                    </Link>
+                  )}
+                  <DeleteSourceClipsButton
+                    sourceId={source.id}
+                    sourceName={fileName(source.originalPath)}
+                  />
+                </div>
               </article>
             );
           })}

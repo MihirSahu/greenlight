@@ -9,6 +9,7 @@ import {
   processingConfigurationSchema,
   sourceListSchema,
   sourceSchema,
+  sourceResetResponseSchema,
   sourceScanResponseSchema,
   workflowRunListSchema,
   workflowRunSchema,
@@ -20,6 +21,7 @@ import {
   type ArtifactCleanupResponse,
   type ProcessingConfiguration,
   type Source,
+  type SourceResetResponse,
   type SourceScanResponse,
   type WorkflowAction,
   type WorkflowActionRequest,
@@ -85,6 +87,14 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
 
 export async function getWorkflowHealth(): Promise<Health> {
   return healthSchema.parse(await request("/health/ready"));
+}
+
+export async function deleteSourceRuns(
+  sourceId: string,
+): Promise<SourceResetResponse> {
+  return sourceResetResponseSchema.parse(
+    await request(`/v1/sources/${sourceId}/runs`, { method: "DELETE" }),
+  );
 }
 
 export async function getWorkflowControl(): Promise<WorkflowControl> {

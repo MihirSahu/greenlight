@@ -171,7 +171,10 @@ export function SettingsForm({
                   />
                 </Row>
               )}
-              <Row hint="Blank means automatic detection" label="Language">
+              <Row
+                hint="Blank detects source speech automatically. Captions are translated to English."
+                label="Source language"
+              >
                 <Input
                   onChange={(event) =>
                     setTranscription(
@@ -326,24 +329,133 @@ export function SettingsForm({
                 label="Caption preset"
                 value={configuration.rendering.captionPreset}
               />
-              <label className="mt-5 block text-xs text-[#9aa1ae]">
-                Framing mode
-                <select
-                  className={`${selectClass} mt-2 w-full`}
+              <fieldset className="mt-5">
+                <legend className="text-xs text-[#9aa1ae]">
+                  Video framing
+                </legend>
+                <div className="mt-2 space-y-2">
+                  {[
+                    {
+                      value: "fit_blur",
+                      label: "Full frame + blurred background",
+                      description:
+                        "Wider view: keeps the entire image and fills the vertical background with blur.",
+                    },
+                    {
+                      value: "center_crop",
+                      label: "Center crop",
+                      description:
+                        "Adjustable centered crop with a blurred background when zoomed out.",
+                    },
+                    {
+                      value: "single_face_tracking",
+                      label: "Single-face tracking",
+                      description:
+                        "Crops vertically and follows one face. Requires the face detector.",
+                    },
+                  ].map((mode) => (
+                    <label
+                      key={mode.value}
+                      className={`flex cursor-pointer gap-3 rounded-md border p-3 ${configuration.rendering.framingMode === mode.value ? "border-[#5c7cff] bg-[#5c7cff]/10" : "border-[#2b303b]"}`}
+                    >
+                      <input
+                        type="radio"
+                        name="framingMode"
+                        value={mode.value}
+                        className="mt-1 accent-[#5c7cff]"
+                        checked={
+                          configuration.rendering.framingMode === mode.value
+                        }
+                        onChange={() =>
+                          setRendering(
+                            "framingMode",
+                            mode.value as ProcessingConfiguration["rendering"]["framingMode"],
+                          )
+                        }
+                      />
+                      <span>
+                        <span className="block text-sm text-[#f2f4f8]">
+                          {mode.label}
+                        </span>
+                        <span className="mt-1 block text-xs leading-relaxed text-[#9aa1ae]">
+                          {mode.description}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-[#9aa1ae]">
+                  Save Settings before starting a new run. Existing previews
+                  keep their framing.
+                </p>
+              </fieldset>
+              {configuration.rendering.framingMode === "center_crop" && (
+                <div className="mt-4">
+                  <label
+                    className="flex justify-between text-xs text-[#9aa1ae]"
+                    htmlFor="center-crop-zoom"
+                  >
+                    <span>Zoom</span>
+                    <span>
+                      {Math.round(
+                        configuration.rendering.centerCropScale * 100,
+                      )}
+                      %
+                    </span>
+                  </label>
+                  <input
+                    id="center-crop-zoom"
+                    className="mt-3 w-full accent-[#5c7cff]"
+                    type="range"
+                    min={50}
+                    max={100}
+                    step={1}
+                    value={Math.round(
+                      configuration.rendering.centerCropScale * 100,
+                    )}
+                    aria-valuetext={`${Math.round(configuration.rendering.centerCropScale * 100)}% zoom`}
+                    onChange={(event) =>
+                      setRendering(
+                        "centerCropScale",
+                        Number(event.target.value) / 100,
+                      )
+                    }
+                  />
+                  <div className="flex justify-between text-xs text-[#9aa1ae]">
+                    <span>50% · Wider</span>
+                    <span>100% · Tight crop</span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
+                    Lower zoom shows more of the scene. 75% is the moderate
+                    preset. Save before starting a new run.
+                  </p>
+                </div>
+              )}
+              <p className="mt-4 text-xs leading-relaxed text-[#9aa1ae]">
+                New runs use English subtitles and keep the selected source
+                audio. Other languages are translated for captions; voices are
+                not dubbed.
+              </p>
+              <label className="mt-4 block text-xs text-[#9aa1ae]">
+                Trailing footage (seconds)
+                <Input
+                  className="mt-2"
+                  type="number"
+                  min={0}
+                  max={3}
+                  step={0.1}
+                  value={configuration.rendering.trailingFootageMs / 1_000}
                   onChange={(event) =>
                     setRendering(
-                      "framingMode",
-                      event.target
-                        .value as ProcessingConfiguration["rendering"]["framingMode"],
+                      "trailingFootageMs",
+                      Math.round(Number(event.target.value) * 1_000),
                     )
                   }
-                  value={configuration.rendering.framingMode}
-                >
-                  <option value="center_crop">Center crop</option>
-                  <option value="single_face_tracking">
-                    Single-face tracking
-                  </option>
-                </select>
+                />
+                <span className="mt-2 block">
+                  Adds up to this much footage after dialogue, stopping at the
+                  next speech or scene cut. New runs only.
+                </span>
               </label>
               <div className="mt-4 grid grid-cols-2 gap-3">
                 <MiniNumber
