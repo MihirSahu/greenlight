@@ -9,6 +9,7 @@ import pytest
 from anyio import Path as AsyncPath
 
 from greenlight_workflow import rendering as rendering_module
+from greenlight_workflow import scene_detection as scene_detection_module
 from greenlight_workflow.artifact_store import ArtifactStore, canonical_json
 from greenlight_workflow.config import Settings
 from greenlight_workflow.ingestion import SourceValidationError
@@ -117,7 +118,7 @@ async def test_scene_detection_keeps_showinfo_messages_visible(monkeypatch) -> N
         captured_arguments.extend(arguments)
         return SimpleNamespace(stderr=b"showinfo pts_time:1.250\nshowinfo pts_time:2.500")
 
-    monkeypatch.setattr(rendering_module, "run_media_command", fake_run_media_command)
+    monkeypatch.setattr(scene_detection_module, "run_media_command", fake_run_media_command)
     service = RenderingService(Settings(), cast(Any, None))
 
     scenes = await service._detect_scenes(
@@ -383,7 +384,12 @@ async def test_final_render_loads_the_exact_reviewed_preview_sidecars(tmp_path) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,scale", [("center_crop", None), ("fit_blur", None), ("center_crop", 0.75)]
+)
 async def test_final_render_does_not_recompute_reviewed_media_decisions(
+    mode,
+    scale,
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -404,7 +410,7 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
         preview_checksum="b" * 64,
         preview_configuration_hash="c" * 64,
         scenes=[1_000],
-        framing={"mode": "center_crop", "samples": []},
+        framing={"mode": mode, "samples": [], **({"centerCropScale": scale} if scale else {})},
         caption_path=caption_path,
         artifact_references={
             "scene_manifest": {
@@ -461,11 +467,14 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
             "durationMs": 15_000,
             "videoDurationMs": 15_000,
             "audioDurationMs": 15_000,
+            "audioChannels": 2,
+            "audioSampleRate": 48000,
         }
 
     monkeypatch.setattr(service, "_load_reviewed_render_decision", load_reviewed)
     monkeypatch.setattr(service, "_detect_scenes", forbidden)
     monkeypatch.setattr(service, "_build_framing", forbidden)
+    monkeypatch.setattr(service._subtitle_translator, "translate", forbidden)
     monkeypatch.setattr(service, "_validate_source", validate_source)
     monkeypatch.setattr(service, "_probe_rendered_media", probe)
     monkeypatch.setattr(rendering_module, "run_media_command", render)
@@ -497,7 +506,14 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
             "original_path": "source.mp4",
             "configuration": {"transcription": {"audioStreamIndex": 1}},
             "render_configuration": {
-                "framingMode": "center_crop",
+                "framingMode": mode,
+                # The approved preview's scale wins over any recomputed preset.
+                **({"centerCropScale": 0.5} if scale else {}),
+                **(
+                    {"mediaPolicyVersion": 2, "subtitleLanguage": "en", "subtitleModel": "test"}
+                    if mode == "fit_blur"
+                    else {}
+                ),
                 "sceneThreshold": 0.3,
                 "faceSampleIntervalMs": 500,
                 "preview": {"width": 360, "height": 640, "crf": 28},
@@ -509,7 +525,13 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
     )
 
     video_filter = captured_ffmpeg[captured_ffmpeg.index("-vf") + 1]
+    assert ("gblur=" in video_filter) == (mode == "fit_blur" or scale is not None)
+    if scale:
+        assert "scale=810:1440:" in video_filter
     assert "reviewed.ass" in video_filter
+    if mode == "fit_blur":
+        assert captured_ffmpeg[captured_ffmpeg.index("-ac") + 1] == "2"
+        assert captured_ffmpeg[captured_ffmpeg.index("-ar") + 1] == "48000"
     assert repository.persisted[-1]["artifact_type"] == "final_video"
     assert repository.persisted[-1]["metadata"]["reviewedPreviewArtifactId"] == str(preview_id)
 

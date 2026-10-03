@@ -20,9 +20,14 @@ from .ingestion import SourceValidationError, sha256_file, stat_file
 from .media_process import MediaCommandError, run_media_command
 from .media_timeline import MediaTimelineError, stream_timeline_range_ms
 from .repository import WorkflowRepository
+from .scene_detection import detect_scenes
+from .subtitle_translation import SubtitleTranslator
 from .workflow_errors import WorkflowUserActionRequiredError
 
-RENDER_PROCESSOR_CONTRACT_VERSION = 5
+RENDER_PROCESSOR_CONTRACT_VERSION = 8
+CENTER_CROP_RENDER_PROCESSOR_CONTRACT_VERSION = 9
+FRAMING_RENDER_PROCESSOR_CONTRACT_VERSION = 6
+LEGACY_RENDER_PROCESSOR_CONTRACT_VERSION = 5
 RENDER_DECISION_SCHEMA_VERSION = 1
 SCENE_ARTIFACT_SCHEMA_VERSION = 1
 FRAMING_ARTIFACT_SCHEMA_VERSION = 1
@@ -45,6 +50,9 @@ class RenderingService:
         self._settings = settings
         self._repository = repository
         self._store = ArtifactStore(settings.work_root)
+        self._subtitle_translator = SubtitleTranslator(
+            settings.openai_api_key.get_secret_value(), self._store
+        )
         self._source_root = settings.source_root.resolve()
         self._validated_sources: dict[Path, tuple[int, int, str]] = {}
 
@@ -144,7 +152,15 @@ class RenderingService:
                 "The candidate is not fully covered by the selected video stream"
             )
         render_identity = {
-            "processorContractVersion": RENDER_PROCESSOR_CONTRACT_VERSION,
+            "processorContractVersion": (
+                CENTER_CROP_RENDER_PROCESSOR_CONTRACT_VERSION
+                if "centerCropScale" in render_config
+                else RENDER_PROCESSOR_CONTRACT_VERSION
+                if render_config.get("mediaPolicyVersion") == 2
+                else FRAMING_RENDER_PROCESSOR_CONTRACT_VERSION
+                if render_config.get("clipPolicyVersion", 1) == 2
+                else LEGACY_RENDER_PROCESSOR_CONTRACT_VERSION
+            ),
             "candidateId": str(candidate_id),
             "startMs": start_ms,
             "endMs": end_ms,
@@ -249,7 +265,34 @@ class RenderingService:
                 canonical_json(framing),
                 ".json",
             )
-            captions = build_ass_captions(words, clip_start_ms=start_ms)
+            if render_config.get("subtitleLanguage") == "en":
+                cues = caption_cues(words)
+                # Whole-source language detection cannot rule out foreign dialogue
+                # in this clip (including languages written with Latin letters).
+                if cues:
+                    translated = await self._subtitle_translator.translate(
+                        cues,
+                        model=str(render_config["subtitleModel"]),
+                        transcript_checksum=str(candidate["transcript_checksum"]),
+                        source_language=transcript.get("language"),
+                    )
+                    cues = translated.cues
+                    await self._repository.persist_processing_artifact(
+                        run_id=run_id,
+                        source_id=source_id,
+                        execution_fence=execution_fence,
+                        clip_candidate_id=candidate_id,
+                        artifact_type="caption_translation",
+                        artifact_path=translated.path,
+                        checksum=translated.checksum,
+                        producing_stage="previewer",
+                        configuration_hash=config_hash,
+                        metadata={"language": "en", "model": render_config["subtitleModel"]},
+                        event_type="english_subtitles_created",
+                    )
+                captions = build_ass_from_cues(cues, clip_start_ms=start_ms, wrap=True)
+            else:
+                captions = build_ass_captions(words, clip_start_ms=start_ms)
             caption_path, caption_checksum = self._store.write_content_addressed(
                 clip_root / "captions",
                 captions.encode("utf-8"),
@@ -326,6 +369,11 @@ class RenderingService:
             f"0:{video_index}",
             "-map",
             f"0:{audio_index}",
+            # Input -t limits media packets, but chapter metadata can still span
+            # the full source and create a long MP4 chapter track. Clips have
+            # their own timeline; do not inherit the source video's chapters.
+            "-map_chapters",
+            "-1",
             "-vf",
             video_filter,
             "-af",
@@ -340,6 +388,11 @@ class RenderingService:
             "yuv420p",
             "-c:a",
             "aac",
+            *(
+                ["-ac", "2", "-ar", "48000", "-profile:a", "aac_low"]
+                if render_config.get("mediaPolicyVersion") == 2
+                else []
+            ),
             "-b:a",
             "192k" if final else "128k",
             "-movflags",
@@ -361,6 +414,11 @@ class RenderingService:
                 expected_height=output_height,
                 expected_duration_ms=end_ms - start_ms,
             )
+            if render_config.get("mediaPolicyVersion") == 2 and (
+                rendered_metadata.get("audioChannels") != 2
+                or rendered_metadata.get("audioSampleRate") != 48_000
+            ):
+                raise SourceValidationError("The rendered audio must be stereo AAC at 48 kHz")
             checksum = await sha256_file(temporary)
             output = self._store.prepare(clip_root / artifact_type / f"{checksum}.mp4")
             if output.exists():
@@ -511,10 +569,11 @@ class RenderingService:
         framing_value = _load_json_artifact(paths["framing_manifest"], "framing manifest")
         if (
             framing_value.get("schemaVersion") != FRAMING_ARTIFACT_SCHEMA_VERSION
-            or framing_value.get("mode") not in {"center_crop", "single_face_tracking"}
+            or framing_value.get("mode") not in {"center_crop", "single_face_tracking", "fit_blur"}
             or not isinstance(framing_value.get("samples"), list)
         ):
             raise SourceValidationError("The reviewed framing manifest is invalid")
+        _center_crop_scale(framing_value)
         try:
             caption_text = paths["captions_ass"].read_text(encoding="utf-8")
         except OSError as error:
@@ -573,37 +632,15 @@ class RenderingService:
         video_stream_index: int,
         video_timeline_offset_ms: int,
     ) -> list[int]:
-        result = await run_media_command(
-            [
-                self._settings.ffmpeg_path,
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "info",
-                "-ss",
-                _seconds(start_ms),
-                "-t",
-                _seconds(end_ms - start_ms),
-                "-i",
-                str(source_path),
-                "-map",
-                f"0:{video_stream_index}",
-                "-vf",
-                f"setpts=PTS-STARTPTS,select='gt(scene,{threshold})',showinfo",
-                "-an",
-                "-f",
-                "null",
-                "-",
-            ],
-            timeout_seconds=max(120, (end_ms - start_ms) / 1000 * 4),
+        return await detect_scenes(
+            self._settings.ffmpeg_path,
+            source_path,
+            start_ms,
+            end_ms,
+            threshold,
+            video_stream_index,
+            video_timeline_offset_ms,
         )
-        text = result.stderr.decode("utf-8", errors="replace")
-        video_start_delay_ms = max(0, video_timeline_offset_ms - start_ms)
-        values = [
-            round(float(value) * 1000) + video_start_delay_ms
-            for value in re.findall(r"pts_time:([0-9.]+)", text)
-        ]
-        return sorted({value for value in values if 0 < value < end_ms - start_ms})
 
     async def _build_framing(
         self,
@@ -619,10 +656,15 @@ class RenderingService:
             return {
                 "schemaVersion": FRAMING_ARTIFACT_SCHEMA_VERSION,
                 "requestedMode": requested,
-                "mode": "center_crop",
+                "mode": requested,
                 "fallbackReason": None,
                 "scenesMs": scenes,
                 "samples": [],
+                **(
+                    {"centerCropScale": _center_crop_scale(render_config)}
+                    if requested == "center_crop" and "centerCropScale" in render_config
+                    else {}
+                ),
             }
         model_path = self._settings.mediapipe_face_detector_model
         if model_path is None or not model_path.resolve().is_file():
@@ -762,6 +804,12 @@ def build_ass_captions(
     *,
     clip_start_ms: int,
 ) -> str:
+    return build_ass_from_cues(caption_cues(words), clip_start_ms=clip_start_ms)
+
+
+def build_ass_from_cues(
+    cues: Sequence[Mapping[str, Any]], *, clip_start_ms: int, wrap: bool = False
+) -> str:
     style_format = (
         "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,"
         "BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,"
@@ -773,13 +821,18 @@ def build_ass_captions(
     )
     header = (
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n"
-        "WrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
+        f"WrapStyle: {0 if wrap else 2}\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
         + style_format
         + style
         + "\n[Events]\n"
         "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
     )
-    events: list[str] = []
+    events = [_caption_event([cue], clip_start_ms) for cue in cues]
+    return header + "\n".join(events) + ("\n" if events else "")
+
+
+def caption_cues(words: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    cues: list[dict[str, Any]] = []
     group: list[Mapping[str, Any]] = []
     for word in words:
         if group and (
@@ -787,12 +840,24 @@ def build_ass_captions(
             or int(word["endMs"]) - int(group[0]["startMs"]) > 2_500
             or _ends_sentence(str(group[-1].get("text", "")))
         ):
-            events.append(_caption_event(group, clip_start_ms))
+            cues.append(
+                {
+                    "startMs": int(group[0]["startMs"]),
+                    "endMs": int(group[-1]["endMs"]),
+                    "text": " ".join(str(word.get("text", "")).strip() for word in group),
+                }
+            )
             group = []
         group.append(word)
     if group:
-        events.append(_caption_event(group, clip_start_ms))
-    return header + "\n".join(events) + ("\n" if events else "")
+        cues.append(
+            {
+                "startMs": int(group[0]["startMs"]),
+                "endMs": int(group[-1]["endMs"]),
+                "text": " ".join(str(word.get("text", "")).strip() for word in group),
+            }
+        )
+    return cues
 
 
 def build_video_filter(
@@ -811,6 +876,34 @@ def build_video_filter(
             center_expression = _tracking_expression(valid)
     aspect = width / height
     escaped_caption_path = caption_path.resolve().as_posix().replace(":", "\\:").replace("'", "\\'")
+    crop_scale = _center_crop_scale(framing)
+    if framing.get("mode") == "fit_blur" or (
+        framing.get("mode") == "center_crop" and crop_scale < 1
+    ):
+        if framing.get("mode") == "fit_blur":
+            foreground = (
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+            )
+        else:
+            # Zoom out relative to a canvas-filling crop, then crop only the overflow.
+            # Remaining space is supplied by the blurred background, without stretching.
+            scaled_width = max(2, round(width * crop_scale / 2) * 2)
+            scaled_height = max(2, round(height * crop_scale / 2) * 2)
+            foreground = (
+                f"scale={scaled_width}:{scaled_height}:force_original_aspect_ratio=increase:"
+                "force_divisible_by=2,"
+                f"crop=w='min(iw,{width})':h='min(ih,{height})'"
+            )
+        # Normalize non-square pixels before compositing either foreground treatment.
+        return (
+            f"setpts=PTS-STARTPTS+{video_start_delay_ms / 1000:.3f}/TB,"
+            "scale=w='max(2,2*trunc(iw*sar/2))':h=ih,setsar=1,split=2[bg][fg];"
+            f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height},gblur=sigma={width / 36:.3f}[blurred];"
+            f"[fg]{foreground}[contained];"
+            "[blurred][contained]overlay=(W-w)/2:(H-h)/2:shortest=1,"
+            f"setsar=1,ass=filename='{escaped_caption_path}'"
+        )
     return (
         f"setpts=PTS-STARTPTS+{video_start_delay_ms / 1000:.3f}/TB,"
         f"scale=w='if(gt(a,{aspect}),-2,{width})':"
@@ -818,6 +911,15 @@ def build_video_filter(
         f"crop={width}:{height}:x='{center_expression}':y='(ih-oh)/2',"
         f"ass=filename='{escaped_caption_path}'"
     )
+
+
+def _center_crop_scale(value: Mapping[str, Any]) -> float:
+    scale = value.get("centerCropScale", 1.0)
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0 < scale <= 1:
+        raise SourceValidationError(
+            "The center crop scale must be greater than zero and at most one"
+        )
+    return float(scale)
 
 
 def _tracking_expression(samples: Sequence[Mapping[str, Any]]) -> str:
@@ -848,8 +950,9 @@ def _render_configuration(value: object) -> dict[str, Any]:
     if not required.issubset(value):
         raise SourceValidationError("The candidate render configuration is incomplete")
     result = dict(value)
-    if result["framingMode"] not in {"center_crop", "single_face_tracking"}:
+    if result["framingMode"] not in {"center_crop", "single_face_tracking", "fit_blur"}:
         raise SourceValidationError("The candidate framing mode is invalid")
+    _center_crop_scale(result)
     for profile_name in ("preview", "final"):
         profile = result[profile_name]
         if not isinstance(profile, Mapping):
@@ -938,7 +1041,11 @@ def validate_rendered_media(
         raise SourceValidationError("The rendered-media duration is invalid") from error
     tolerance_ms = max(100, min(1_000, expected_duration_ms // 20))
     if duration_ms <= 0 or abs(duration_ms - expected_duration_ms) > tolerance_ms:
-        raise SourceValidationError("The rendered-media duration does not match the candidate")
+        raise SourceValidationError(
+            "The rendered-media duration does not match the candidate "
+            f"(expected {expected_duration_ms} ms, container {duration_ms} ms, "
+            f"video {stream_durations['video']} ms, audio {stream_durations['audio']} ms)"
+        )
     return {
         "width": width,
         "height": height,
@@ -947,6 +1054,11 @@ def validate_rendered_media(
         "durationMs": duration_ms,
         "videoDurationMs": stream_durations["video"],
         "audioDurationMs": stream_durations["audio"],
+        **(
+            {"audioChannels": int(audio["channels"]), "audioSampleRate": int(audio["sample_rate"])}
+            if audio.get("channels") is not None and audio.get("sample_rate") is not None
+            else {}
+        ),
     }
 
 
