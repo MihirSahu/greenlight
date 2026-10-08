@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Play, Save, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import {
   publicationMetadataSchema,
@@ -241,9 +241,6 @@ function DecisionPane({
     candidate.publicationMetadataRevision,
   );
 
-  const generationStarted = useRef(false);
-  const shouldGenerate = editable && needsSceneMetadata(candidate);
-
   const mutation = useMutation({
     onMutate: () => onBusyChange(candidate.id, true),
     mutationFn: async (
@@ -271,6 +268,7 @@ function DecisionPane({
           ? {
               expectedReviewRevision: reviewRevision,
               expectedMetadataRevision: metadataRevision,
+              replaceExisting: !needsSceneMetadata(candidate),
             }
           : action === "reject"
             ? { action, expectedReviewRevision: reviewRevision }
@@ -323,19 +321,8 @@ function DecisionPane({
     },
     onSettled: () => onBusyChange(candidate.id, false),
   });
-  const { mutate } = mutation;
-  useEffect(() => {
-    if (shouldGenerate && !generationStarted.current && !hasUnsavedChanges) {
-      generationStarted.current = true;
-      mutate("generate_metadata");
-    }
-  }, [shouldGenerate, hasUnsavedChanges, mutate]);
-  const busy =
-    mutation.isPending || (shouldGenerate && !generationStarted.current);
-  const reasonTags = useMemo(
-    () => candidate.topicalTags.slice(0, 3),
-    [candidate.topicalTags],
-  );
+  const busy = mutation.isPending;
+  const reasonTags = useMemo(() => metadata.tags.slice(0, 3), [metadata.tags]);
 
   return (
     <aside className="flex min-h-0 w-full shrink-0 flex-col border-t border-[#2b303b] bg-[#090a0e] xl:w-[378px] xl:overflow-y-auto xl:border-t-0">
@@ -346,7 +333,7 @@ function DecisionPane({
         </p>
       </div>
       <div className="flex flex-col gap-3.5 px-[26px] py-[22px]">
-        {busy && shouldGenerate ? (
+        {busy && mutation.variables === "generate_metadata" ? (
           <p role="status" className="text-sm text-[#9aa1ae]">
             Writing scene title and description…
           </p>
@@ -361,6 +348,12 @@ function DecisionPane({
             }}
             value={metadata.title}
           />
+          {candidate.preview?.bannerTitle && (
+            <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
+              Video banner: {candidate.preview.bannerTitle}. Publication title
+              edits do not change the text baked into this preview.
+            </p>
+          )}
         </Field>
         <Field label="Description">
           <Textarea
@@ -470,6 +463,23 @@ function DecisionPane({
                 Reject clip
               </Button>
             </div>
+            {candidate.reviewStatus === "pending" ? (
+              <Button
+                disabled={busy}
+                variant="outline"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Replace this clip's title, description, and tags with AI-generated English metadata? Saved and unsaved edits to these fields will be replaced.",
+                    )
+                  ) {
+                    mutation.mutate("generate_metadata");
+                  }
+                }}
+              >
+                Regenerate English metadata
+              </Button>
+            ) : null}
           </>
         ) : (
           <p className="rounded border border-[#2b303b] p-3 text-center text-xs text-[#9aa1ae]">
@@ -480,18 +490,6 @@ function DecisionPane({
           <p className="text-center text-xs text-[#f05b70]">
             {mutation.error.message}
           </p>
-        ) : null}
-        {editable &&
-        shouldGenerate &&
-        mutation.isError &&
-        !hasUnsavedChanges ? (
-          <Button
-            disabled={busy}
-            variant="secondary"
-            onClick={() => mutation.mutate("generate_metadata")}
-          >
-            Retry scene description
-          </Button>
         ) : null}
         <ReviewGateActions
           candidateActionPending={busy}

@@ -47,7 +47,7 @@ const candidate = {
   sourcePath: "Product.Demo.Day.2026.1080p.mp4",
   transcriptExcerpt: "Now open the queue.",
 };
-function send() {
+function send(replaceExisting = false) {
   return POST(
     new Request("http://localhost/api/candidates/metadata", {
       method: "POST",
@@ -55,6 +55,7 @@ function send() {
       body: JSON.stringify({
         expectedMetadataRevision: 1,
         expectedReviewRevision: 1,
+        replaceExisting,
       }),
     }),
     { params: Promise.resolve({ candidateId: id }) },
@@ -66,6 +67,7 @@ beforeEach(() => {
   mocks.generate.mockResolvedValue({
     title: "The speaker answers audience questions",
     description: "The speaker walks through a live demo.",
+    tags: ["product demo", "live demo"],
   });
   mocks.update.mockResolvedValue({
     reviewStatus: "pending",
@@ -87,7 +89,7 @@ it("uses stored subtitles and saves generated text without approving", async () 
       expectedMetadataRevision: 1,
       metadata: expect.objectContaining({
         title: "The speaker answers audience questions",
-        tags: ["video"],
+        tags: ["product demo", "live demo"],
       }),
     }),
     1,
@@ -115,3 +117,41 @@ it("leaves metadata untouched when generation fails", async () => {
   expect((await send()).status).toBe(503);
   expect(mocks.update).not.toHaveBeenCalled();
 });
+it("replaces foreign saved text and tags only when explicitly requested", async () => {
+  mocks.read.mockResolvedValue({
+    ...candidate,
+    transcriptExcerpt: "資料を開いてください。",
+    publicationMetadata: {
+      title: "資料",
+      description: "資料を開く",
+      tags: ["資料"],
+    },
+  });
+  expect((await send()).status).toBe(409);
+  expect(mocks.generate).not.toHaveBeenCalled();
+  expect((await send(true)).status).toBe(200);
+  expect(mocks.generate).toHaveBeenCalledWith(
+    "Product Demo Day (2026)",
+    "資料を開いてください。",
+  );
+  expect(mocks.update).toHaveBeenCalledWith(
+    id,
+    expect.objectContaining({
+      action: "save_metadata",
+      metadata: expect.objectContaining({
+        title: "The speaker answers audience questions",
+        description: "The speaker walks through a live demo.",
+        tags: ["product demo", "live demo"],
+      }),
+    }),
+    1,
+  );
+});
+it.each([{ reviewStatus: "approved" }, { publicationMetadataRevision: 2 }])(
+  "regeneration still rejects changed or approved reviews: %s",
+  async (changes) => {
+    mocks.read.mockResolvedValue({ ...candidate, ...changes });
+    expect((await send(true)).status).toBe(409);
+    expect(mocks.generate).not.toHaveBeenCalled();
+  },
+);

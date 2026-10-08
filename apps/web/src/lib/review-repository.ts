@@ -25,6 +25,7 @@ export type ReviewArtifact = {
   checksum: string;
   createdAt: Date;
   url: string;
+  bannerTitle?: string | null;
 };
 
 export type ReviewCandidate = {
@@ -98,6 +99,7 @@ export async function listReviewRuns(): Promise<ReviewRunSummary[]> {
     .from(workflowRuns)
     .innerJoin(sources, eq(sources.id, workflowRuns.sourceId))
     .leftJoin(clipCandidates, eq(clipCandidates.workflowRunId, workflowRuns.id))
+    .where(sql`${workflowRuns.currentNode} IS DISTINCT FROM 'clips_deleted'`)
     .groupBy(workflowRuns.id, sources.originalPath)
     .orderBy(
       sql`case when ${workflowRuns.status} = 'waiting_for_review' then 0 else 1 end`,
@@ -121,7 +123,12 @@ export async function getReviewRun(runId: string): Promise<ReviewRun> {
     })
     .from(workflowRuns)
     .innerJoin(sources, eq(sources.id, workflowRuns.sourceId))
-    .where(eq(workflowRuns.id, runId))
+    .where(
+      and(
+        eq(workflowRuns.id, runId),
+        sql`${workflowRuns.currentNode} IS DISTINCT FROM 'clips_deleted'`,
+      ),
+    )
     .limit(1);
   if (!run) {
     throw new ReviewNotFoundError("Review workflow not found");
@@ -139,6 +146,7 @@ export async function getReviewRun(runId: string): Promise<ReviewRun> {
           id: artifacts.id,
           candidateId: artifacts.clipCandidateId,
           type: artifacts.artifactType,
+          metadata: artifacts.metadata,
           checksum: artifacts.checksum,
           createdAt: artifacts.createdAt,
         })
@@ -187,6 +195,10 @@ export async function getReviewRun(runId: string): Promise<ReviewRun> {
       checksum: artifact.checksum,
       createdAt: artifact.createdAt,
       url: `/api/artifacts/${artifact.id}`,
+      bannerTitle:
+        typeof artifact.metadata?.bannerTitle === "string"
+          ? artifact.metadata.bannerTitle
+          : null,
     };
     artifactByCandidate.set(artifact.candidateId, current);
   }

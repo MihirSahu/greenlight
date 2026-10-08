@@ -1,4 +1,8 @@
 import "server-only";
+import {
+  viewingAvailabilitySchema,
+  type ViewingAvailability,
+} from "@greenlight/contracts";
 
 import {
   clipCandidates,
@@ -17,8 +21,10 @@ export type PublicationRecord = {
   sourceId: string;
   sourcePath: string;
   title: string;
+  availability: ViewingAvailability | null;
   status: string;
   runStatus: string;
+  reviewAvailable: boolean;
   requiredAction: string | null;
   youtubeVideoId: string | null;
   publishedAt: Date | null;
@@ -38,8 +44,10 @@ export async function listPublications(): Promise<PublicationRecord[]> {
       sourcePath: sources.originalPath,
       hook: clipCandidates.hook,
       metadata: clipCandidates.publicationMetadata,
+      viewingAvailability: youtubeUploads.viewingAvailability,
       status: youtubeUploads.status,
       runStatus: workflowRuns.status,
+      currentNode: workflowRuns.currentNode,
       requiredAction: workflowRuns.requiredAction,
       youtubeVideoId: youtubeUploads.youtubeVideoId,
       publishedAt: youtubeUploads.publishedAt,
@@ -57,11 +65,16 @@ export async function listPublications(): Promise<PublicationRecord[]> {
     .innerJoin(sources, eq(sources.id, workflowRuns.sourceId))
     .orderBy(desc(youtubeUploads.createdAt));
 
-  return rows.map(({ hook, metadata, ...row }) => ({
-    ...row,
-    title:
-      typeof metadata.title === "string" && metadata.title.trim()
-        ? metadata.title
-        : hook,
-  }));
+  return rows.map(
+    ({ hook, metadata, viewingAvailability, currentNode, ...row }) => ({
+      reviewAvailable: currentNode !== "clips_deleted",
+      availability:
+        viewingAvailabilitySchema.safeParse(viewingAvailability).data ?? null,
+      ...row,
+      title:
+        typeof metadata.title === "string" && metadata.title.trim()
+          ? metadata.title
+          : hook,
+    }),
+  );
 }

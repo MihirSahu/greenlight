@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import {
+  viewingAvailabilitySchema,
   analyticsSyncResponseSchema,
   artifactCleanupResponseSchema,
   healthSchema,
@@ -269,6 +270,7 @@ export async function generateSceneMetadata(
     .object({
       title: z.string().trim().min(1).max(100),
       description: z.string().trim().min(1).max(5_000),
+      tags: z.array(z.string().trim().min(1).max(100)).min(1).max(10),
     })
     .parse(
       await request("/v1/scene-metadata", {
@@ -277,4 +279,12 @@ export async function generateSceneMetadata(
         signal: AbortSignal.timeout(150_000),
       }),
     );
+}
+
+export async function refreshPublicationAvailability(uploadId: string) {
+  return viewingAvailabilitySchema.parse(
+    await request(`/v1/publications/${uploadId}/availability/refresh`, {
+      method: "POST",
+    }),
+  );
 }

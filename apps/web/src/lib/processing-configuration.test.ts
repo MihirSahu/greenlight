@@ -34,6 +34,14 @@ const serviceDefaults: ProcessingConfiguration = {
     framingMode: "single_face_tracking",
     centerCropScale: 0.75,
     trailingFootageMs: 1_500,
+    sceneFlipProbability: 0,
+    audioPitchSemitones: 0,
+    overlayColor: "#000000",
+    overlayOpacity: 0,
+    colorFilter: "none",
+    colorFilterStrength: 100,
+    titleBannerEnabled: false,
+    cherbiWatermarkEnabled: false,
     sceneThreshold: 0.25,
     faceSampleIntervalMs: 400,
     captionPreset: "clean-lower-third-v1",
@@ -41,6 +49,64 @@ const serviceDefaults: ProcessingConfiguration = {
 };
 
 describe("processing configuration merging", () => {
+  it("round-trips branding toggles and defaults old settings to off", () => {
+    const selected = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { titleBannerEnabled: true, cherbiWatermarkEnabled: true },
+    });
+    expect(
+      mergeProcessingConfiguration(
+        serviceDefaults,
+        JSON.parse(JSON.stringify(selected)),
+      ),
+    ).toEqual(selected);
+    expect(
+      mergeProcessingConfiguration(serviceDefaults, {}).rendering,
+    ).toMatchObject({
+      titleBannerEnabled: false,
+      cherbiWatermarkEnabled: false,
+    });
+  });
+  it("round-trips overlays and color filters, with disabled legacy defaults", () => {
+    const visual = {
+      overlayColor: "#aabbcc",
+      overlayOpacity: 20,
+      colorFilter: "cool",
+      colorFilterStrength: 65,
+    };
+    const selected = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: visual,
+    });
+    expect(selected.rendering).toMatchObject({
+      ...visual,
+      overlayColor: "#AABBCC",
+    });
+    expect(
+      mergeProcessingConfiguration(
+        serviceDefaults,
+        JSON.parse(JSON.stringify(selected)),
+      ),
+    ).toEqual(selected);
+    expect(
+      mergeProcessingConfiguration(serviceDefaults, {}).rendering,
+    ).toMatchObject({ overlayOpacity: 0, colorFilter: "none" });
+  });
+  it("round-trips scene flip and whole-audio pitch settings", () => {
+    const selected = mergeProcessingConfiguration(serviceDefaults, {
+      rendering: { sceneFlipProbability: 42, audioPitchSemitones: -1.5 },
+    });
+    expect(
+      mergeProcessingConfiguration(
+        serviceDefaults,
+        JSON.parse(JSON.stringify(selected)),
+      ),
+    ).toEqual(selected);
+    expect(selected.rendering.sceneFlipProbability).toBe(42);
+    expect(selected.rendering.audioPitchSemitones).toBe(-1.5);
+    expect(
+      mergeProcessingConfiguration(serviceDefaults, {}).rendering
+        .sceneFlipProbability,
+    ).toBe(0);
+  });
   it("preserves zoom through saving and changing framing modes", () => {
     const selected = mergeProcessingConfiguration(serviceDefaults, {
       rendering: { framingMode: "center_crop", centerCropScale: 0.63 },

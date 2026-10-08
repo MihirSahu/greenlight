@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const mocks = vi.hoisted(() => {
   const zeroCandidateRun = {
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => {
   chain.from = vi.fn(() => chain);
   chain.innerJoin = vi.fn(() => chain);
   chain.leftJoin = vi.fn(() => chain);
+  chain.where = vi.fn(() => chain);
   chain.groupBy = vi.fn(() => chain);
   chain.orderBy = vi.fn(async () => [zeroCandidateRun]);
   return {
@@ -41,5 +43,11 @@ describe("review run listing", () => {
   it("retains workflows that have no candidates", async () => {
     await expect(listReviewRuns()).resolves.toEqual([mocks.zeroCandidateRun]);
     expect(mocks.chain.leftJoin).toHaveBeenCalledOnce();
+    const filter = new PgDialect().sqlToQuery(
+      mocks.chain.where.mock.calls[0][0],
+    );
+    expect(filter.sql).toContain(
+      '"workflow_runs"."current_node" IS DISTINCT FROM \'clips_deleted\'',
+    );
   });
 });

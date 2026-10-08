@@ -19,6 +19,7 @@ import {
 const requestSchema = z.object({
   expectedMetadataRevision: z.number().int().positive(),
   expectedReviewRevision: z.number().int().positive(),
+  replaceExisting: z.boolean().default(false),
 });
 
 export async function POST(
@@ -44,7 +45,8 @@ export async function POST(
     const candidate = await getSceneMetadataCandidate(id.data);
     if (
       candidate.runStatus !== "waiting_for_review" ||
-      !needsSceneMetadata(candidate) ||
+      candidate.reviewStatus !== "pending" ||
+      (!needsSceneMetadata(candidate) && !input.data.replaceExisting) ||
       candidate.publicationMetadataRevision !==
         input.data.expectedMetadataRevision ||
       candidate.reviewRevision !== input.data.expectedReviewRevision

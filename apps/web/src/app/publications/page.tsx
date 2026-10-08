@@ -10,6 +10,10 @@ import {
 } from "@/components/dashboard-primitives";
 import { listPublications } from "@/lib/publication-repository";
 import { PublicationRetryButton } from "@/components/publication-retry-button";
+import {
+  PublicationAvailability,
+  PublicationAutoRefresh,
+} from "@/components/publication-availability";
 import { PublicationSkipButton } from "@/components/publication-skip-button";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -44,12 +48,18 @@ export default async function PublicationsPage({
       "publishing",
     ].includes(item.status),
   );
+  const restricted = publications.filter((item) =>
+    ["restricted", "blocked_worldwide", "unavailable"].includes(
+      item.availability?.status ?? "",
+    ),
+  );
   const needsAttention = publications.filter((item) =>
     ["retryable", "user_action_required", "failed"].includes(item.status),
   );
 
   return (
     <main className="min-h-[calc(100vh-88px)]">
+      <PublicationAutoRefresh />
       <PageHeader
         eyebrow={`${publications.length} publication records · ${inFlight.length} in progress`}
         title="Publications"
@@ -75,6 +85,11 @@ export default async function PublicationsPage({
               {notice.detail ?? "The YouTube connection failed."}
             </p>
           ) : null}
+          <p className="px-6 py-4 text-xs leading-5 text-[#9aa1ae]">
+            Upload status and viewing availability are tracked separately. No
+            restriction reported does not guarantee playback. Copyright claims
+            and strikes are not verified by this API; check YouTube Studio.
+          </p>
           <div className="divide-y divide-[#2b303b]">
             {publications.map((item) => (
               <article
@@ -89,12 +104,24 @@ export default async function PublicationsPage({
                     {fileName(item.sourcePath)} ·{" "}
                     {formatDate(item.publishedAt ?? item.updatedAt)}
                   </p>
+                  {item.youtubeVideoId ? (
+                    <PublicationAvailability
+                      uploadId={item.id}
+                      videoId={item.youtubeVideoId}
+                      availability={item.availability}
+                    />
+                  ) : null}
                   {item.error ? (
                     <p className="mt-2 text-xs text-[#f05b70]">{item.error}</p>
                   ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  <StatusPill status={item.status} />
+                  <div className="flex flex-col items-end gap-1">
+                    <span className="text-[10px] text-[#777f8d]">
+                      UPLOAD / PUBLICATION
+                    </span>
+                    <StatusPill status={item.status} />
+                  </div>
                   {["user_action_required", "failed"].includes(item.status) &&
                   item.runStatus === "user_action_required" &&
                   item.requiredAction === "retry" ? (
@@ -112,13 +139,17 @@ export default async function PublicationsPage({
                     >
                       OPEN ↗
                     </a>
-                  ) : (
+                  ) : item.reviewAvailable ? (
                     <Link
                       className="text-xs font-bold text-[#5f82ff]"
                       href={`/reviews/${item.runId}`}
                     >
                       DETAILS →
                     </Link>
+                  ) : (
+                    <span className="text-xs text-[#777f8d]">
+                      Local clips deleted
+                    </span>
                   )}
                 </div>
               </article>
@@ -173,7 +204,7 @@ export default async function PublicationsPage({
             )}
           </div>
           <Receipt
-            label="Published"
+            label="Set public"
             value={published.length}
             tone="text-[#2bb489]"
           />
@@ -181,6 +212,11 @@ export default async function PublicationsPage({
             label="In progress"
             value={inFlight.length}
             tone="text-[#5f82ff]"
+          />
+          <Receipt
+            label="Viewing restricted / unavailable"
+            value={restricted.length}
+            tone="text-[#f05b70]"
           />
           <Receipt
             label="Needs attention"

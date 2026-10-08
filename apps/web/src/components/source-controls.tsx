@@ -47,7 +47,7 @@ export function DeleteSourceClipsButton({
         onClick={() => {
           if (
             window.confirm(
-              `Delete all clips and run/review/publication history for “${sourceName}”?\n\nThe original video, saved Settings, and reusable processing caches are kept. Already uploaded YouTube videos are not deleted.\n\nAfterward, save your Settings and click Start to regenerate. This cannot be undone.`,
+              `Delete all local clips from “${sourceName}” and clear its review queue?\n\nPublication records, YouTube links, and analytics are kept. The original video, saved Settings, and reusable processing caches are kept. Already uploaded YouTube videos are not deleted. Pending uploads will be stopped.\n\nAfterward, save your Settings and click Start to regenerate. Local file deletion cannot be undone.`,
             )
           ) {
             mutation.mutate();
@@ -64,7 +64,8 @@ export function DeleteSourceClipsButton({
       ) : null}
       {mutation.isSuccess && !mutation.data.warning ? (
         <p role="status" className="max-w-64 text-right text-xs text-[#9aa1ae]">
-          Clips deleted. Ready to start again.
+          Local clips deleted. Publication and analytics history kept. Ready to
+          start again.
         </p>
       ) : null}
     </div>

@@ -1,5 +1,3 @@
-import { NextResponse } from "next/server";
-
 import { completeYouTubeOAuth } from "@/lib/workflow-client";
 
 export async function GET(request: Request) {
@@ -24,8 +22,12 @@ export async function GET(request: Request) {
         error instanceof Error ? error.message : "YouTube connection failed";
     }
   }
-  const destination = new URL("/publications", url.origin);
-  destination.searchParams.set("youtube", result);
-  if (detail) destination.searchParams.set("detail", detail);
-  return NextResponse.redirect(destination);
+  const params = new URLSearchParams({ youtube: result });
+  if (detail) params.set("detail", detail);
+  // Let the browser resolve its own origin; request.url can contain Docker's
+  // 0.0.0.0 bind address even when the incoming Host is 127.0.0.1.
+  return new Response(null, {
+    status: 303,
+    headers: { Location: `/publications?${params}` },
+  });
 }

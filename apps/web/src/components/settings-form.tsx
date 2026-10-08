@@ -436,6 +436,218 @@ export function SettingsForm({
                 audio. Other languages are translated for captions; voices are
                 not dubbed.
               </p>
+              <fieldset className="mt-5 space-y-3 border-t border-[#303544] pt-5">
+                <legend className="text-sm font-bold text-[#f2f4f8]">
+                  Title and branding
+                </legend>
+                <label className="flex items-start gap-3 text-sm text-[#f2f4f8]">
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-[#5c7cff]"
+                    checked={configuration.rendering.titleBannerEnabled}
+                    onChange={(event) =>
+                      setRendering("titleBannerEnabled", event.target.checked)
+                    }
+                  />
+                  <span>
+                    Show title banner
+                    <span className="mt-1 block text-xs leading-relaxed text-[#9aa1ae]">
+                      White text with a red underline on a black header above
+                      the footage. Long titles are shortened by AI and sized to
+                      fit. The full publication title is kept.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-3 text-sm text-[#f2f4f8]">
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-[#5c7cff]"
+                    checked={configuration.rendering.cherbiWatermarkEnabled}
+                    onChange={(event) =>
+                      setRendering(
+                        "cherbiWatermarkEnabled",
+                        event.target.checked,
+                      )
+                    }
+                  />
+                  <span>
+                    Show Cherbi watermark
+                    <span className="mt-1 block text-xs leading-relaxed text-[#9aa1ae]">
+                      Outlined Cherbi lettering and a cherry icon in the lower
+                      right, below the subtitles.
+                    </span>
+                  </span>
+                </label>
+                <p className="text-xs leading-relaxed text-[#9aa1ae]">
+                  Save before starting a new run. Branding is baked into each
+                  preview and preserved in the final video. Later publication
+                  title edits do not change the banner.
+                </p>
+              </fieldset>
+              <div className="mt-4">
+                <label
+                  className="flex justify-between text-xs text-[#9aa1ae]"
+                  htmlFor="scene-flip-probability"
+                >
+                  <span>Scene flip probability</span>
+                  <span>{configuration.rendering.sceneFlipProbability}%</span>
+                </label>
+                <input
+                  id="scene-flip-probability"
+                  className="mt-3 w-full accent-[#5c7cff]"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={configuration.rendering.sceneFlipProbability}
+                  aria-valuetext={`${configuration.rendering.sceneFlipProbability}% chance per scene`}
+                  onChange={(event) =>
+                    setRendering(
+                      "sceneFlipProbability",
+                      Number(event.target.value),
+                    )
+                  }
+                />
+                <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
+                  0% is off; 100% flips every scene. Each detected scene gets
+                  one random choice per run, shared by overlapping clips and
+                  final renders. Generated subtitles stay readable. Scene
+                  analysis runs only after you click Start for a source, reusing
+                  cached cuts.
+                </p>
+              </div>
+              <div className="mt-4">
+                <label
+                  className="flex justify-between text-xs text-[#9aa1ae]"
+                  htmlFor="audio-pitch"
+                >
+                  <span>Audio pitch</span>
+                  <span>
+                    {configuration.rendering.audioPitchSemitones > 0 ? "+" : ""}
+                    {configuration.rendering.audioPitchSemitones} semitones
+                  </span>
+                </label>
+                <input
+                  id="audio-pitch"
+                  className="mt-3 w-full accent-[#5c7cff]"
+                  type="range"
+                  min={-3}
+                  max={3}
+                  step={0.5}
+                  value={configuration.rendering.audioPitchSemitones}
+                  aria-valuetext={`${configuration.rendering.audioPitchSemitones} semitones`}
+                  onChange={(event) =>
+                    setRendering(
+                      "audioPitchSemitones",
+                      Number(event.target.value),
+                    )
+                  }
+                />
+                <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
+                  Applies to all source audio, including music and effects,
+                  while keeping playback speed and timing. 0 is off. Save these
+                  settings before starting a new run; existing previews stay
+                  unchanged.
+                </p>
+              </div>
+              <div className="mt-4 space-y-3">
+                <label
+                  className="flex items-center justify-between text-xs text-[#9aa1ae]"
+                  htmlFor="overlay-color"
+                >
+                  <span>Transparent color overlay</span>
+                  <input
+                    id="overlay-color"
+                    className="h-8 w-12 cursor-pointer rounded border border-[#2b303b] bg-transparent"
+                    type="color"
+                    value={configuration.rendering.overlayColor}
+                    onChange={(event) =>
+                      setRendering("overlayColor", event.target.value)
+                    }
+                  />
+                </label>
+                <label
+                  className="flex justify-between text-xs text-[#9aa1ae]"
+                  htmlFor="overlay-opacity"
+                >
+                  <span>Overlay opacity</span>
+                  <span>{configuration.rendering.overlayOpacity}%</span>
+                </label>
+                <input
+                  id="overlay-opacity"
+                  className="w-full accent-[#5c7cff]"
+                  type="range"
+                  min={0}
+                  max={50}
+                  step={1}
+                  value={configuration.rendering.overlayOpacity}
+                  aria-valuetext={`${configuration.rendering.overlayOpacity}% opacity`}
+                  onChange={(event) =>
+                    setRendering("overlayOpacity", Number(event.target.value))
+                  }
+                />
+                <p className="text-xs leading-relaxed text-[#9aa1ae]">
+                  Tints the entire video with the selected color. 0% is off; 50%
+                  blends equal parts color and footage. Subtitles keep their
+                  original appearance.
+                </p>
+              </div>
+              <div className="mt-4 space-y-3">
+                <label
+                  className="block text-xs text-[#9aa1ae]"
+                  htmlFor="color-filter"
+                >
+                  Color filter
+                </label>
+                <select
+                  id="color-filter"
+                  className="w-full rounded border border-[#2b303b] bg-[#10131a] p-2 text-sm text-white"
+                  value={configuration.rendering.colorFilter}
+                  onChange={(event) =>
+                    setRendering(
+                      "colorFilter",
+                      event.target
+                        .value as ProcessingConfiguration["rendering"]["colorFilter"],
+                    )
+                  }
+                >
+                  <option value="none">None</option>
+                  <option value="warm">Warm</option>
+                  <option value="cool">Cool</option>
+                  <option value="vivid">Vivid</option>
+                  <option value="monochrome">Black &amp; white</option>
+                </select>
+                <label
+                  className="flex justify-between text-xs text-[#9aa1ae]"
+                  htmlFor="color-filter-strength"
+                >
+                  <span>Filter strength</span>
+                  <span>{configuration.rendering.colorFilterStrength}%</span>
+                </label>
+                <input
+                  id="color-filter-strength"
+                  className="w-full accent-[#5c7cff]"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  disabled={configuration.rendering.colorFilter === "none"}
+                  value={configuration.rendering.colorFilterStrength}
+                  aria-valuetext={`${configuration.rendering.colorFilterStrength}% strength`}
+                  onChange={(event) =>
+                    setRendering(
+                      "colorFilterStrength",
+                      Number(event.target.value),
+                    )
+                  }
+                />
+                <p className="text-xs leading-relaxed text-[#9aa1ae]">
+                  0% keeps the original colors; 100% applies the full preset.
+                  Color filters and overlays can be combined. Save before
+                  starting a new run; approved final renders use the effects
+                  shown in their previews.
+                </p>
+              </div>
               <label className="mt-4 block text-xs text-[#9aa1ae]">
                 Trailing footage (seconds)
                 <Input
