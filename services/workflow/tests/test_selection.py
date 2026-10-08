@@ -219,6 +219,18 @@ def test_selection_defaults_are_materialized_from_settings() -> None:
     )
 
 
+def test_metadata_policy_and_model_are_frozen_only_for_new_runs() -> None:
+    settings = Settings(metadata_model="changed-model")
+    legacy = _render_config({}, settings)
+    assert "metadataPolicyVersion" not in legacy
+    assert "metadataModel" not in legacy
+    current = _render_config(
+        {"metadataPolicyVersion": 1, "metadataModel": "frozen-model"}, settings
+    )
+    assert current["metadataPolicyVersion"] == 1
+    assert current["metadataModel"] == "frozen-model"
+
+
 def test_face_model_identity_is_frozen_in_render_configuration(tmp_path) -> None:
     model = tmp_path / "face-detector.tflite"
     model.write_bytes(b"immutable-model")

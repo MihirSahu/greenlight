@@ -36,6 +36,7 @@ from .media_timeline import (
 )
 from .repository import WorkflowRepository
 from .scene_detection import detect_scenes
+from .scene_effects import source_scene_map, validate_effect_settings, validate_visual_settings
 from .workflow_errors import WorkflowUserActionRequiredError
 
 CHUNK_MANIFEST_SCHEMA_VERSION = 1
@@ -479,6 +480,23 @@ class AnalysisService:
             or await sha256_file(source_path) != inputs["content_hash"]
         ):
             raise SourceValidationError("The registered source content changed")
+        configuration = inputs["configuration"]
+        source_scenes = None
+        if (
+            isinstance(configuration, Mapping)
+            and configuration.get("effectsPolicyVersion") in {1, 2}
+            and validate_effect_settings(configuration.get("rendering", {}))[0] > 0
+        ):
+            source_scenes = await source_scene_map(
+                self._store,
+                self._settings.ffmpeg_path,
+                source_path,
+                source_checksum=str(inputs["content_hash"]),
+                video_stream_index=int(technical["primaryVideoStreamIndex"]),
+                video_start_ms=video_start,
+                video_end_ms=video_end,
+                threshold=config.scene_threshold,
+            )
         for proposal in proposals:
             try:
                 raw_start, raw_end = int(proposal["startWordIndex"]), int(proposal["endWordIndex"])
@@ -540,15 +558,18 @@ class AnalysisService:
             )
             if render_end > speech_end:
                 scan_start = max(media_start, speech_end - 250)
-                cuts = await detect_scenes(
-                    self._settings.ffmpeg_path,
-                    source_path,
-                    scan_start,
-                    render_end,
-                    config.scene_threshold,
-                    int(technical["primaryVideoStreamIndex"]),
-                    video_start,
-                )
+                if source_scenes is not None:
+                    cuts = [cut - scan_start for cut in source_scenes.boundaries_ms]
+                else:
+                    cuts = await detect_scenes(
+                        self._settings.ffmpeg_path,
+                        source_path,
+                        scan_start,
+                        render_end,
+                        config.scene_threshold,
+                        int(technical["primaryVideoStreamIndex"]),
+                        video_start,
+                    )
                 render_end = trailing_end_ms(
                     speech_end,
                     requested_ms=config.trailing_footage_ms,
@@ -1136,6 +1157,31 @@ def _render_config(configuration: object, settings: Settings) -> dict[str, objec
     }
     if policy == 2:
         result["clipPolicyVersion"] = 2
+    if values.get("effectsPolicyVersion") in {1, 2}:
+        try:
+            probability, pitch = validate_effect_settings(section)
+        except ValueError as error:
+            raise SourceValidationError(str(error)) from error
+        result.update(
+            effectsPolicyVersion=values["effectsPolicyVersion"],
+            sceneFlipProbability=probability,
+            audioPitchSemitones=pitch,
+        )
+        if values["effectsPolicyVersion"] == 2:
+            try:
+                result.update(validate_visual_settings(section))
+            except ValueError as error:
+                raise SourceValidationError(str(error)) from error
+    if values.get("metadataPolicyVersion") == 1:
+        result["metadataPolicyVersion"] = 1
+        result["metadataModel"] = str(values.get("metadataModel", settings.metadata_model))
+    if values.get("brandingPolicyVersion") == 1:
+        result["brandingPolicyVersion"] = 1
+        for key in ("titleBannerEnabled", "cherbiWatermarkEnabled"):
+            enabled = section.get(key, False)
+            if not isinstance(enabled, bool):
+                raise SourceValidationError("Video branding toggles must be booleans")
+            result[key] = enabled
     if values.get("framingPolicyVersion") in {2, 3} and framing_mode == "center_crop":
         # Freeze the preset's zoom in each candidate; historical runs keep full crop.
         scale = (

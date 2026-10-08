@@ -298,7 +298,11 @@ async def test_render_probe_counts_packets_before_accepting_output(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_final_render_loads_the_exact_reviewed_preview_sidecars(tmp_path) -> None:
+@pytest.mark.parametrize("effects_enabled", [False, True, 2])
+async def test_final_render_loads_the_exact_reviewed_preview_sidecars(
+    tmp_path,
+    effects_enabled,
+) -> None:
     work_root = tmp_path / "work"
     store = ArtifactStore(work_root)
     configuration_hash = "a" * 64
@@ -319,6 +323,25 @@ async def test_final_render_loads_the_exact_reviewed_preview_sidecars(tmp_path) 
         ),
         "captions_ass": b"[V4+ Styles]\nStyle: LowerThird\n[Events]\n",
     }
+    effects = {
+        "schemaVersion": 1,
+        "startMs": 1000,
+        "endMs": 16000,
+        "sceneFlipProbability": 50,
+        "audioPitchSemitones": -1,
+        "flipIntervalsMs": [[0, 1000]],
+        "sourcePlan": None,
+    }
+    if effects_enabled == 2:
+        effects.update(
+            schemaVersion=2,
+            overlayColor="#123456",
+            overlayOpacity=20,
+            colorFilter="cool",
+            colorFilterStrength=60,
+        )
+    if effects_enabled:
+        sidecar_values["effects_manifest"] = canonical_json(effects)
     references: dict[str, dict[str, str]] = {}
     durable: dict[UUID, dict[str, Any]] = {}
     for artifact_type, content in sidecar_values.items():
@@ -353,7 +376,7 @@ async def test_final_render_loads_the_exact_reviewed_preview_sidecars(tmp_path) 
             "configuration_hash": configuration_hash,
             "metadata": {
                 "renderDecision": {
-                    "schemaVersion": RENDER_DECISION_SCHEMA_VERSION,
+                    "schemaVersion": 2 if effects_enabled else RENDER_DECISION_SCHEMA_VERSION,
                     "artifacts": references,
                 }
             },
@@ -381,15 +404,36 @@ async def test_final_render_loads_the_exact_reviewed_preview_sidecars(tmp_path) 
     assert decision.scenes == [1_000]
     assert decision.framing["mode"] == "center_crop"
     assert decision.artifact_references == references
+    assert decision.effects == (effects if effects_enabled else {})
+    if effects_enabled:
+        del references["effects_manifest"]
+        with pytest.raises(SourceValidationError, match="incomplete"):
+            await service._load_reviewed_render_decision(
+                uuid4(),
+                uuid4(),
+                preview_artifact_id=preview_id,
+                expected_preview_checksum=preview_checksum,
+            )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "mode,scale", [("center_crop", None), ("fit_blur", None), ("center_crop", 0.75)]
+    "mode,scale,effects_enabled",
+    [
+        ("center_crop", None, False),
+        ("fit_blur", None, False),
+        ("center_crop", 0.75, False),
+        ("fit_blur", None, True),
+        ("fit_blur", None, 2),
+        ("center_crop", 0.75, 2),
+    ],
 )
+@pytest.mark.parametrize("branding_enabled", [False, True])
 async def test_final_render_does_not_recompute_reviewed_media_decisions(
     mode,
     scale,
+    effects_enabled,
+    branding_enabled,
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -405,6 +449,22 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
         encoding="utf-8",
     )
     preview_id = uuid4()
+    from greenlight_workflow.artifact_store import sha256_bytes
+    from greenlight_workflow.video_branding import CHERRY_ICON, branding_ass
+
+    branding = (
+        {
+            "schemaVersion": 1,
+            "titleBannerEnabled": True,
+            "cherbiWatermarkEnabled": True,
+            "bannerTitle": "Frozen scene title",
+            "iconChecksum": sha256_bytes(CHERRY_ICON.read_bytes()),
+        }
+        if branding_enabled
+        else {}
+    )
+    brand_path = work_root / "reviewed-brand.ass"
+    brand_path.write_text(branding_ass(branding, 15000) if branding else "")
     reviewed = ReviewedRenderDecision(
         preview_artifact_id=preview_id,
         preview_checksum="b" * 64,
@@ -429,6 +489,28 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
                 "checksum": "f" * 64,
             },
         },
+        branding=branding,
+        branding_path=brand_path if branding else None,
+        icon_path=CHERRY_ICON if branding else None,
+        effects={
+            "schemaVersion": 2 if effects_enabled == 2 else 1,
+            "startMs": 1000,
+            "endMs": 16000,
+            "flipIntervalsMs": [[0, 1000], [2000, 15000]],
+            "audioPitchSemitones": 2,
+            **(
+                {
+                    "overlayColor": "#123456",
+                    "overlayOpacity": 20,
+                    "colorFilter": "cool",
+                    "colorFilterStrength": 60,
+                }
+                if effects_enabled == 2
+                else {}
+            ),
+        }
+        if effects_enabled
+        else {},
     )
     repository = FinalRenderRepository()
     service = RenderingService(
@@ -473,6 +555,8 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
 
     monkeypatch.setattr(service, "_load_reviewed_render_decision", load_reviewed)
     monkeypatch.setattr(service, "_detect_scenes", forbidden)
+    monkeypatch.setattr(service._scene_metadata, "banner_title", forbidden)
+    monkeypatch.setattr(rendering_module, "source_scene_map", forbidden)
     monkeypatch.setattr(service, "_build_framing", forbidden)
     monkeypatch.setattr(service._subtitle_translator, "translate", forbidden)
     monkeypatch.setattr(service, "_validate_source", validate_source)
@@ -507,6 +591,29 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
             "configuration": {"transcription": {"audioStreamIndex": 1}},
             "render_configuration": {
                 "framingMode": mode,
+                **(
+                    {
+                        "brandingPolicyVersion": 1,
+                        "titleBannerEnabled": False,
+                        "cherbiWatermarkEnabled": False,
+                    }
+                    if branding_enabled
+                    else {}
+                ),
+                **(
+                    {
+                        "effectsPolicyVersion": 2 if effects_enabled == 2 else 1,
+                        "sceneFlipProbability": 0,
+                        "audioPitchSemitones": -3,
+                        # Settings differ from the reviewed preview; the preview wins.
+                        "overlayColor": "#FFFFFF",
+                        "overlayOpacity": 40,
+                        "colorFilter": "warm",
+                        "colorFilterStrength": 100,
+                    }
+                    if effects_enabled
+                    else {}
+                ),
                 # The approved preview's scale wins over any recomputed preset.
                 **({"centerCropScale": 0.5} if scale else {}),
                 **(
@@ -527,13 +634,34 @@ async def test_final_render_does_not_recompute_reviewed_media_decisions(
     video_filter = captured_ffmpeg[captured_ffmpeg.index("-vf") + 1]
     assert ("gblur=" in video_filter) == (mode == "fit_blur" or scale is not None)
     if scale:
-        assert "scale=810:1440:" in video_filter
+        assert ("scale=810:1260:" if branding_enabled else "scale=810:1440:") in video_filter
     assert "reviewed.ass" in video_filter
+    assert ("hflip=" in video_filter) == bool(effects_enabled)
+    if effects_enabled == 2:
+        assert "colorchannelmixer=rr=0.940000:bb=1.060000" in video_filter
+        assert "color=0x123456@0.20" in video_filter
+        assert video_filter.index("hflip=") < video_filter.index("colorchannelmixer=")
+        assert video_filter.index("colorchannelmixer=") < video_filter.index("drawbox=")
+        assert video_filter.index("drawbox=") < video_filter.index("ass=")
+    else:
+        assert ("drawbox=" in video_filter) == branding_enabled
+        assert "colorchannelmixer=" not in video_filter
+    audio_filter = captured_ffmpeg[captured_ffmpeg.index("-af") + 1]
+    if effects_enabled:
+        from greenlight_workflow.scene_effects import build_audio_filter
+
+        assert audio_filter == build_audio_filter(2)
+        assert video_filter.index("hflip=") < video_filter.index("ass=")
+    else:
+        assert audio_filter == "loudnorm=I=-16:TP=-1.5:LRA=11"
     if mode == "fit_blur":
         assert captured_ffmpeg[captured_ffmpeg.index("-ac") + 1] == "2"
         assert captured_ffmpeg[captured_ffmpeg.index("-ar") + 1] == "48000"
     assert repository.persisted[-1]["artifact_type"] == "final_video"
     assert repository.persisted[-1]["metadata"]["reviewedPreviewArtifactId"] == str(preview_id)
+    assert ("reviewed-brand.ass" in video_filter) == branding_enabled
+    assert ("cherbi-cherries.png" in video_filter) == branding_enabled
+    assert ("pad=1080:1920:0:240" in video_filter) == branding_enabled
 
 
 @pytest.mark.asyncio

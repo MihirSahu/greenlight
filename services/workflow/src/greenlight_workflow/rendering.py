@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -21,14 +21,43 @@ from .media_process import MediaCommandError, run_media_command
 from .media_timeline import MediaTimelineError, stream_timeline_range_ms
 from .repository import WorkflowRepository
 from .scene_detection import detect_scenes
+from .scene_effects import (
+    build_audio_filter,
+    clip_effects,
+    flip_filter,
+    source_scene_map,
+    validate_effect_manifest,
+    validate_effect_settings,
+    validate_visual_settings,
+    visual_filter,
+)
+from .scene_metadata import (
+    SceneMetadataError,
+    SceneMetadataRequest,
+    SceneMetadataService,
+    video_name_from_path,
+)
 from .subtitle_translation import SubtitleTranslator
-from .workflow_errors import WorkflowUserActionRequiredError
+from .video_branding import (
+    CHERRY_ICON,
+    HEADER_HEIGHT,
+    branding_ass,
+    branding_filter,
+    branding_settings,
+    validate_branding,
+)
+from .workflow_errors import WorkflowDeferredError, WorkflowUserActionRequiredError
 
 RENDER_PROCESSOR_CONTRACT_VERSION = 8
+EFFECTS_RENDER_PROCESSOR_CONTRACT_VERSION = 10
+VISUAL_EFFECTS_RENDER_PROCESSOR_CONTRACT_VERSION = 11
+BRANDING_RENDER_PROCESSOR_CONTRACT_VERSION = 12
+BRANDING_RENDER_DECISION_SCHEMA_VERSION = 3
 CENTER_CROP_RENDER_PROCESSOR_CONTRACT_VERSION = 9
 FRAMING_RENDER_PROCESSOR_CONTRACT_VERSION = 6
 LEGACY_RENDER_PROCESSOR_CONTRACT_VERSION = 5
 RENDER_DECISION_SCHEMA_VERSION = 1
+EFFECTS_RENDER_DECISION_SCHEMA_VERSION = 2
 SCENE_ARTIFACT_SCHEMA_VERSION = 1
 FRAMING_ARTIFACT_SCHEMA_VERSION = 1
 CAPTION_PRESET_VERSION = "clean-lower-third-v1"
@@ -43,13 +72,24 @@ class ReviewedRenderDecision:
     framing: dict[str, Any]
     caption_path: Path
     artifact_references: dict[str, dict[str, str]]
+    effects: dict[str, Any] = field(default_factory=dict)
+    branding: dict[str, Any] = field(default_factory=dict)
+    branding_path: Path | None = None
+    icon_path: Path | None = None
 
 
 class RenderingService:
-    def __init__(self, settings: Settings, repository: WorkflowRepository) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        repository: WorkflowRepository,
+        *,
+        scene_metadata: SceneMetadataService | None = None,
+    ) -> None:
         self._settings = settings
         self._repository = repository
         self._store = ArtifactStore(settings.work_root)
+        self._scene_metadata = scene_metadata or SceneMetadataService(settings)
         self._subtitle_translator = SubtitleTranslator(
             settings.openai_api_key.get_secret_value(), self._store
         )
@@ -103,6 +143,16 @@ class RenderingService:
         )
         if candidate is None:
             raise SourceValidationError("The next render candidate is unavailable")
+        render_config = _render_configuration(candidate.get("render_configuration"))
+        needs_banner = (
+            not final
+            and render_config.get("brandingPolicyVersion") == 1
+            and render_config["titleBannerEnabled"]
+        )
+        if needs_banner:
+            candidate = await self._ensure_scene_metadata(
+                run_id, source_id, execution_fence, candidate, render_config
+            )
         await self._render_candidate(
             run_id=run_id,
             source_id=source_id,
@@ -113,7 +163,45 @@ class RenderingService:
         )
         if final:
             return {"approved_clip_cursor": cursor + 1, "approved_clip_count": count}
+        if not needs_banner:
+            await self._ensure_scene_metadata(
+                run_id, source_id, execution_fence, candidate, render_config
+            )
         return {"preview_candidate_cursor": cursor + 1, "preview_candidate_count": count}
+
+    async def _ensure_scene_metadata(
+        self,
+        run_id: UUID,
+        source_id: UUID,
+        execution_fence: int,
+        candidate: Mapping[str, Any],
+        render_config: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        saved = candidate.get("publication_metadata") or {}
+        if render_config.get("metadataPolicyVersion") == 1 and not (
+            "title" in saved or "description" in saved
+        ):
+            try:
+                metadata = await self._scene_metadata.generate(
+                    SceneMetadataRequest(
+                        videoName=video_name_from_path(str(candidate["original_path"])),
+                        subtitles=str(candidate["transcript_excerpt"]),
+                    ),
+                    model=str(render_config["metadataModel"]),
+                )
+            except SceneMetadataError as error:
+                if error.requires_user_action:
+                    raise WorkflowUserActionRequiredError(str(error)) from error
+                raise WorkflowDeferredError(str(error), retry_after_seconds=30) from error
+            await self._repository.persist_generated_metadata(
+                run_id=run_id,
+                source_id=source_id,
+                execution_fence=execution_fence,
+                candidate_id=UUID(str(candidate["id"])),
+                metadata=metadata.model_dump(),
+            )
+            return {**candidate, "publication_metadata": {**saved, **metadata.model_dump()}}
+        return candidate
 
     async def _render_candidate(
         self,
@@ -153,7 +241,13 @@ class RenderingService:
             )
         render_identity = {
             "processorContractVersion": (
-                CENTER_CROP_RENDER_PROCESSOR_CONTRACT_VERSION
+                BRANDING_RENDER_PROCESSOR_CONTRACT_VERSION
+                if render_config.get("brandingPolicyVersion") == 1
+                else VISUAL_EFFECTS_RENDER_PROCESSOR_CONTRACT_VERSION
+                if render_config.get("effectsPolicyVersion") == 2
+                else EFFECTS_RENDER_PROCESSOR_CONTRACT_VERSION
+                if render_config.get("effectsPolicyVersion") == 1
+                else CENTER_CROP_RENDER_PROCESSOR_CONTRACT_VERSION
                 if "centerCropScale" in render_config
                 else RENDER_PROCESSOR_CONTRACT_VERSION
                 if render_config.get("mediaPolicyVersion") == 2
@@ -168,6 +262,36 @@ class RenderingService:
             "audioStreamIndex": audio_index,
             "render": render_config,
         }
+        branding: dict[str, Any] = {}
+        branding_path: Path | None = None
+        icon_path: Path | None = None
+        if not final and render_config.get("brandingPolicyVersion") == 1:
+            branding = {
+                "schemaVersion": 1,
+                **branding_settings(render_config),
+                "bannerTitle": None,
+                "iconChecksum": None,
+            }
+            if branding["titleBannerEnabled"]:
+                saved_metadata = candidate.get("publication_metadata") or {}
+                title = saved_metadata.get("title")
+                if not isinstance(title, str) or not title.strip():
+                    raise SourceValidationError("The title banner requires a generated clip title")
+                try:
+                    branding["bannerTitle"] = await self._scene_metadata.banner_title(
+                        title, model=str(render_config["metadataModel"])
+                    )
+                except SceneMetadataError as error:
+                    if error.requires_user_action:
+                        raise WorkflowUserActionRequiredError(str(error)) from error
+                    raise WorkflowDeferredError(str(error), retry_after_seconds=30) from error
+            if branding["cherbiWatermarkEnabled"]:
+                icon_path, icon_checksum = self._store.write_content_addressed(
+                    self._store.root / "branding-assets", CHERRY_ICON.read_bytes(), ".png"
+                )
+                branding["iconChecksum"] = icon_checksum
+            validate_branding(branding)
+            render_identity["branding"] = branding
         reviewed_decision: ReviewedRenderDecision | None = None
         if final:
             try:
@@ -183,6 +307,19 @@ class RenderingService:
                 preview_artifact_id=approved_preview_artifact_id,
                 expected_preview_checksum=approved_preview_checksum,
             )
+            if render_config.get("effectsPolicyVersion") in {1, 2} and (
+                not reviewed_decision.effects
+                or reviewed_decision.effects.get("startMs") != start_ms
+                or reviewed_decision.effects.get("endMs") != end_ms
+            ):
+                raise SourceValidationError("The approved preview has no matching effects decision")
+            if (
+                render_config.get("effectsPolicyVersion") == 2
+                and reviewed_decision.effects.get("schemaVersion") != 2
+            ):
+                raise SourceValidationError("The approved preview has no visual effects decision")
+            if render_config.get("brandingPolicyVersion") == 1 and not reviewed_decision.branding:
+                raise SourceValidationError("The approved preview has no branding decision")
             config_hash = configuration_hash(
                 {
                     **render_identity,
@@ -225,6 +362,10 @@ class RenderingService:
             framing = reviewed_decision.framing
             caption_path = reviewed_decision.caption_path
             sidecar_references = reviewed_decision.artifact_references
+            effects = reviewed_decision.effects
+            branding = reviewed_decision.branding
+            branding_path = reviewed_decision.branding_path
+            icon_path = reviewed_decision.icon_path
         else:
             transcript_path = self._store.resolve(str(candidate["transcript_artifact_path"]))
             if await sha256_file(transcript_path) != candidate["transcript_checksum"]:
@@ -233,14 +374,48 @@ class RenderingService:
             words = transcript["words"][
                 int(candidate["start_word_index"]) : int(candidate["end_word_index"])
             ]
-            scenes = await self._detect_scenes(
-                source_path,
-                start_ms,
-                end_ms,
-                float(render_config["sceneThreshold"]),
-                video_index,
-                video_timeline_offset_ms,
-            )
+            source_scenes = None
+            effects = {}
+            if render_config.get("effectsPolicyVersion") in {1, 2}:
+                probability, pitch = validate_effect_settings(render_config)
+                if probability:
+                    source_scenes = await source_scene_map(
+                        self._store,
+                        self._settings.ffmpeg_path,
+                        source_path,
+                        source_checksum=str(candidate["content_hash"]),
+                        video_stream_index=video_index,
+                        video_start_ms=video_start_ms,
+                        video_end_ms=video_end_ms,
+                        threshold=float(render_config["sceneThreshold"]),
+                    )
+                effects = clip_effects(
+                    self._store,
+                    run_id=run_id,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    probability=probability,
+                    pitch=pitch,
+                    scenes=source_scenes,
+                    video_start_ms=video_start_ms,
+                    video_end_ms=video_end_ms,
+                    visual_settings=render_config
+                    if render_config["effectsPolicyVersion"] == 2
+                    else None,
+                )
+            if source_scenes is not None:
+                scenes = [
+                    cut - start_ms for cut in source_scenes.boundaries_ms if start_ms < cut < end_ms
+                ]
+            else:
+                scenes = await self._detect_scenes(
+                    source_path,
+                    start_ms,
+                    end_ms,
+                    float(render_config["sceneThreshold"]),
+                    video_index,
+                    video_timeline_offset_ms,
+                )
             scene_path, scene_checksum = self._store.write_content_addressed(
                 clip_root / "scenes",
                 canonical_json(
@@ -319,6 +494,28 @@ class RenderingService:
                 ),
             ]
             sidecar_references = {}
+            if effects:
+                effects_path, effects_checksum = self._store.write_content_addressed(
+                    clip_root / "effects", canonical_json(effects), ".json"
+                )
+                sidecars.append(("effects_manifest", effects_path, effects_checksum, {}))
+            if branding:
+                branding_manifest_path, branding_checksum = self._store.write_content_addressed(
+                    clip_root / "branding", canonical_json(branding), ".json"
+                )
+                branding_path, branding_ass_checksum = self._store.write_content_addressed(
+                    clip_root / "branding",
+                    branding_ass(branding, end_ms - start_ms).encode(),
+                    ".ass",
+                )
+                sidecars.extend(
+                    [
+                        ("branding_manifest", branding_manifest_path, branding_checksum, {}),
+                        ("branding_ass", branding_path, branding_ass_checksum, {}),
+                    ]
+                )
+                if icon_path is not None:
+                    sidecars.append(("branding_icon", icon_path, branding["iconChecksum"], {}))
             for sidecar_type, sidecar_path, checksum, sidecar_metadata in sidecars:
                 artifact_path = self._store.relative(sidecar_path)
                 artifact_id = await self._repository.persist_processing_artifact(
@@ -352,6 +549,11 @@ class RenderingService:
             width=output_width,
             height=output_height,
             video_start_delay_ms=max(0, video_timeline_offset_ms - start_ms),
+            flip_intervals_ms=effects.get("flipIntervalsMs", []),
+            visual_effects=effects,
+            branding=branding,
+            branding_path=branding_path,
+            icon_path=icon_path,
         )
         arguments = [
             self._settings.ffmpeg_path,
@@ -377,7 +579,7 @@ class RenderingService:
             "-vf",
             video_filter,
             "-af",
-            "loudnorm=I=-16:TP=-1.5:LRA=11",
+            build_audio_filter(effects.get("audioPitchSemitones", 0)),
             "-c:v",
             "libx264",
             "-preset",
@@ -433,7 +635,13 @@ class RenderingService:
         if reviewed_decision is None:
             decision_metadata = {
                 "renderDecision": {
-                    "schemaVersion": RENDER_DECISION_SCHEMA_VERSION,
+                    "schemaVersion": (
+                        BRANDING_RENDER_DECISION_SCHEMA_VERSION
+                        if branding
+                        else EFFECTS_RENDER_DECISION_SCHEMA_VERSION
+                        if effects
+                        else RENDER_DECISION_SCHEMA_VERSION
+                    ),
                     "artifacts": sidecar_references,
                 }
             }
@@ -443,7 +651,13 @@ class RenderingService:
                 "reviewedPreviewChecksum": reviewed_decision.preview_checksum,
                 "reviewedPreviewConfigurationHash": (reviewed_decision.preview_configuration_hash),
                 "reviewedRenderDecision": {
-                    "schemaVersion": RENDER_DECISION_SCHEMA_VERSION,
+                    "schemaVersion": (
+                        BRANDING_RENDER_DECISION_SCHEMA_VERSION
+                        if branding
+                        else EFFECTS_RENDER_DECISION_SCHEMA_VERSION
+                        if effects
+                        else RENDER_DECISION_SCHEMA_VERSION
+                    ),
                     "artifacts": sidecar_references,
                 },
             }
@@ -460,6 +674,7 @@ class RenderingService:
             metadata={
                 **rendered_metadata,
                 "framingMode": framing["mode"],
+                "bannerTitle": branding.get("bannerTitle"),
                 "ffmpegArguments": arguments[:-1] + ["<artifact>"],
                 **decision_metadata,
             },
@@ -509,7 +724,12 @@ class RenderingService:
         )
         if (
             not isinstance(render_decision, Mapping)
-            or render_decision.get("schemaVersion") != RENDER_DECISION_SCHEMA_VERSION
+            or render_decision.get("schemaVersion")
+            not in {
+                RENDER_DECISION_SCHEMA_VERSION,
+                EFFECTS_RENDER_DECISION_SCHEMA_VERSION,
+                BRANDING_RENDER_DECISION_SCHEMA_VERSION,
+            }
             or not isinstance(render_decision.get("artifacts"), Mapping)
         ):
             raise SourceValidationError(
@@ -519,7 +739,17 @@ class RenderingService:
         assert isinstance(raw_references, Mapping)
         references: dict[str, dict[str, str]] = {}
         paths: dict[str, Path] = {}
-        for artifact_type in ("scene_manifest", "framing_manifest", "captions_ass"):
+        artifact_types = ["scene_manifest", "framing_manifest", "captions_ass"]
+        if render_decision.get("schemaVersion") == EFFECTS_RENDER_DECISION_SCHEMA_VERSION or (
+            render_decision.get("schemaVersion") == BRANDING_RENDER_DECISION_SCHEMA_VERSION
+            and "effects_manifest" in raw_references
+        ):
+            artifact_types.append("effects_manifest")
+        if render_decision.get("schemaVersion") == BRANDING_RENDER_DECISION_SCHEMA_VERSION:
+            artifact_types.extend(["branding_manifest", "branding_ass"])
+            if "branding_icon" in raw_references:
+                artifact_types.append("branding_icon")
+        for artifact_type in artifact_types:
             reference = raw_references.get(artifact_type)
             if not isinstance(reference, Mapping):
                 raise SourceValidationError("The reviewed render decision is incomplete")
@@ -580,6 +810,21 @@ class RenderingService:
             raise SourceValidationError("The reviewed caption artifact is invalid") from error
         if "[Events]" not in caption_text or "Style: LowerThird" not in caption_text:
             raise SourceValidationError("The reviewed caption artifact is invalid")
+        effects = (
+            validate_effect_manifest(_load_json_artifact(paths["effects_manifest"], "effects"))
+            if "effects_manifest" in paths
+            else {}
+        )
+        branding = (
+            validate_branding(_load_json_artifact(paths["branding_manifest"], "branding"))
+            if "branding_manifest" in paths
+            else {}
+        )
+        if branding.get("cherbiWatermarkEnabled") and (
+            "branding_icon" not in references
+            or references["branding_icon"]["checksum"] != branding["iconChecksum"]
+        ):
+            raise SourceValidationError("The reviewed Cherbi icon does not match")
         return ReviewedRenderDecision(
             preview_artifact_id=preview_id,
             preview_checksum=preview_checksum,
@@ -588,6 +833,10 @@ class RenderingService:
             framing=dict(framing_value),
             caption_path=paths["captions_ass"],
             artifact_references=references,
+            effects=effects,
+            branding=branding,
+            branding_path=paths.get("branding_ass"),
+            icon_path=paths.get("branding_icon"),
         )
 
     async def _probe_rendered_media(
@@ -867,7 +1116,40 @@ def build_video_filter(
     width: int,
     height: int,
     video_start_delay_ms: int = 0,
+    flip_intervals_ms: list[list[int]] | None = None,
+    visual_effects: Mapping[str, Any] | None = None,
+    branding: Mapping[str, Any] | None = None,
+    branding_path: Path | None = None,
+    icon_path: Path | None = None,
 ) -> str:
+    if branding and (branding["titleBannerEnabled"] or branding["cherbiWatermarkEnabled"]):
+        validate_branding(branding)
+        if branding_path is None:
+            raise SourceValidationError("The reviewed branding captions are missing")
+        header_height = (
+            round(height * HEADER_HEIGHT / 1920 / 2) * 2 if branding["titleBannerEnabled"] else 0
+        )
+        # Reserve header space before framing. Subtitles stay inside the footage;
+        # the source remains undistorted and the full output is still 9:16.
+        base = build_video_filter(
+            framing,
+            caption_path,
+            width=width,
+            height=height - header_height,
+            video_start_delay_ms=video_start_delay_ms,
+            flip_intervals_ms=flip_intervals_ms,
+            visual_effects=visual_effects,
+        )
+        return branding_filter(base, branding, branding_path, icon_path, width=width, height=height)
+    effects_filter = flip_filter(flip_intervals_ms or [])
+    timestamp_filter = f"setpts=PTS-STARTPTS+{video_start_delay_ms / 1000:.3f}/TB,"
+    # Input seeking retains the fraction between the requested start and the
+    # first decoded frame. Use that time for shot decisions so overlapping
+    # clips flip the same source frame, then retain the existing caption clock.
+    initial_timestamp_filter = "" if effects_filter else timestamp_filter
+    if effects_filter:
+        effects_filter += timestamp_filter
+    effects_filter += visual_filter(visual_effects or {})
     center_expression = "(iw-ow)/2"
     samples = framing.get("samples")
     if framing.get("mode") == "single_face_tracking" and isinstance(samples, list):
@@ -896,20 +1178,20 @@ def build_video_filter(
             )
         # Normalize non-square pixels before compositing either foreground treatment.
         return (
-            f"setpts=PTS-STARTPTS+{video_start_delay_ms / 1000:.3f}/TB,"
+            f"{initial_timestamp_filter}"
             "scale=w='max(2,2*trunc(iw*sar/2))':h=ih,setsar=1,split=2[bg][fg];"
             f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
             f"crop={width}:{height},gblur=sigma={width / 36:.3f}[blurred];"
             f"[fg]{foreground}[contained];"
             "[blurred][contained]overlay=(W-w)/2:(H-h)/2:shortest=1,"
-            f"setsar=1,ass=filename='{escaped_caption_path}'"
+            f"setsar=1,{effects_filter}ass=filename='{escaped_caption_path}'"
         )
     return (
-        f"setpts=PTS-STARTPTS+{video_start_delay_ms / 1000:.3f}/TB,"
+        f"{initial_timestamp_filter}"
         f"scale=w='if(gt(a,{aspect}),-2,{width})':"
         f"h='if(gt(a,{aspect}),{height},-2)',"
         f"crop={width}:{height}:x='{center_expression}':y='(ih-oh)/2',"
-        f"ass=filename='{escaped_caption_path}'"
+        f"{effects_filter}ass=filename='{escaped_caption_path}'"
     )
 
 
@@ -953,6 +1235,19 @@ def _render_configuration(value: object) -> dict[str, Any]:
     if result["framingMode"] not in {"center_crop", "single_face_tracking", "fit_blur"}:
         raise SourceValidationError("The candidate framing mode is invalid")
     _center_crop_scale(result)
+    if "effectsPolicyVersion" in result:
+        if result["effectsPolicyVersion"] not in {1, 2}:
+            raise SourceValidationError("The candidate effects policy is unsupported")
+        try:
+            validate_effect_settings(result)
+            if result["effectsPolicyVersion"] == 2:
+                validate_visual_settings(result)
+        except ValueError as error:
+            raise SourceValidationError(str(error)) from error
+    if "brandingPolicyVersion" in result:
+        if result["brandingPolicyVersion"] != 1:
+            raise SourceValidationError("The candidate branding policy is unsupported")
+        result.update(branding_settings(result))
     for profile_name in ("preview", "final"):
         profile = result[profile_name]
         if not isinstance(profile, Mapping):
