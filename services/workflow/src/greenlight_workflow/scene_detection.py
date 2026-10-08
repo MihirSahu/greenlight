@@ -16,7 +16,10 @@ async def detect_scenes(
     threshold: float,
     video_stream_index: int,
     video_timeline_offset_ms: int,
+    *,
+    analysis_width: int | None = None,
 ) -> list[int]:
+    scale = f"scale=w='min(iw,{analysis_width})':h=-2," if analysis_width else ""
     result = await run_media_command(
         [
             ffmpeg_path,
@@ -33,7 +36,7 @@ async def detect_scenes(
             "-map",
             f"0:{video_stream_index}",
             "-vf",
-            f"setpts=PTS-STARTPTS,select='gt(scene,{threshold})',showinfo",
+            f"setpts=PTS-STARTPTS,{scale}select='gt(scene,{threshold})',showinfo",
             "-an",
             "-f",
             "null",

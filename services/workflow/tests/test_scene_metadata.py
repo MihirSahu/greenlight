@@ -8,6 +8,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from greenlight_workflow.artifact_store import ArtifactStore, canonical_json, configuration_hash
 from greenlight_workflow.config import Settings
 from greenlight_workflow.scene_metadata import (
     SceneMetadataError,
@@ -19,6 +20,7 @@ REQUEST = SceneMetadataRequest(videoName="Product Demo Day (2026)", subtitles="N
 RESULT = {
     "title": "The speaker demos the review queue",
     "description": "The speaker walks through a live demo.",
+    "tags": ["product demo", "live demo"],
 }
 
 
@@ -53,6 +55,7 @@ async def test_generation_is_grounded_and_cached_across_retries(tmp_path: Path) 
     assert json.loads(payload["input"][1]["content"]) == REQUEST.model_dump()
     assert payload["text"]["format"]["strict"] is True
     assert payload["store"] is False
+    assert "all three fields in English" in payload["input"][0]["content"]
 
 
 @pytest.mark.parametrize(
@@ -63,6 +66,11 @@ async def test_generation_is_grounded_and_cached_across_retries(tmp_path: Path) 
         completion({"title": "x" * 101, "description": "Valid"}),
         completion({"title": "Valid", "description": "漢" * 1700}),
         completion({"title": "<invalid>", "description": "Valid"}),
+        completion({**RESULT, "title": "資料を開く"}),
+        completion({**RESULT, "description": "資料を開く"}),
+        completion({**RESULT, "tags": ["資料"]}),
+        completion({**RESULT, "tags": []}),
+        completion({**RESULT, "tags": ["x" * 100] * 6}),
     ],
 )
 async def test_invalid_results_are_not_cached(tmp_path: Path, body: object) -> None:
@@ -92,3 +100,36 @@ async def test_missing_key_never_calls_provider(tmp_path: Path) -> None:
     service = SceneMetadataService(config)
     with pytest.raises(SceneMetadataError, match="OPENAI_API_KEY"):
         await service.generate(REQUEST)
+
+
+@pytest.mark.parametrize("subtitles", ["資料を開いてください。", "Ahora sirve el té."])
+async def test_foreign_subtitles_generate_english_fields_without_reusing_legacy_cache(
+    tmp_path: Path, subtitles: str
+) -> None:
+    request = SceneMetadataRequest(videoName="Product Demo Day (2026)", subtitles=subtitles)
+    store = ArtifactStore(tmp_path)
+    identity = {
+        "model": "gpt-5.6-luna",
+        "promptRevision": "scene-metadata-v1",
+        **request.model_dump(),
+    }
+    legacy_path, _ = store.write_content_addressed(
+        tmp_path / "scene-metadata" / configuration_hash(identity),
+        canonical_json({"title": "資料", "description": "資料を開く"}),
+        ".json",
+    )
+    calls = []
+
+    def respond(message: httpx.Request) -> httpx.Response:
+        payload = json.loads(message.content)
+        calls.append(payload)
+        assert json.loads(payload["input"][1]["content"])["subtitles"] == subtitles
+        assert "all three fields in English" in payload["input"][0]["content"]
+        assert payload["text"]["format"]["schema"]["required"] == ["title", "description", "tags"]
+        return httpx.Response(200, json=completion())
+
+    service = SceneMetadataService(settings(tmp_path), transport=httpx.MockTransport(respond))
+    assert (await service.generate(request)).model_dump() == RESULT
+    assert (await service.generate(request)).model_dump() == RESULT
+    assert len(calls) == 1
+    assert legacy_path.exists()

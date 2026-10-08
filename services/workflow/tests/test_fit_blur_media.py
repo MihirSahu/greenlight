@@ -37,12 +37,14 @@ async def ffmpeg_tools() -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    "sar,language,dialogue,chaptered",
+    "sar,language,dialogue,chaptered,effects_enabled,branding_enabled",
     [
-        (1, "english", ("excellent", "job"), False),
-        (2, "japanese", ("素晴らしい", "仕事"), False),
-        (1, "english", ("excelente", "trabajo"), False),
-        (1, "japanese", ("素晴らしい", "仕事"), True),
+        (1, "english", ("excellent", "job"), False, False, False),
+        (2, "japanese", ("素晴らしい", "仕事"), False, False, False),
+        (1, "english", ("excelente", "trabajo"), False, False, False),
+        (1, "japanese", ("素晴らしい", "仕事"), True, False, False),
+        (1, "english", ("excellent", "job"), False, True, False),
+        (1, "english", ("excellent", "job"), False, False, True),
     ],
 )
 async def test_full_edges_captions_and_persisted_duration(
@@ -52,6 +54,8 @@ async def test_full_edges_captions_and_persisted_duration(
     language: str,
     dialogue: tuple[str, str],
     chaptered: bool,
+    effects_enabled: bool,
+    branding_enabled: bool,
 ) -> None:
     ffmpeg, ffprobe = ffmpeg_tools
     source_root = tmp_path / "s"
@@ -157,6 +161,7 @@ async def test_full_edges_captions_and_persisted_duration(
     )
     candidate: dict[str, Any] = {
         "id": uuid4(),
+        "publication_metadata": {"title": "The Presenter Takes the Stage"},
         "start_ms": 400,
         "end_ms": 1900,
         "start_word_index": 0,
@@ -168,6 +173,21 @@ async def test_full_edges_captions_and_persisted_duration(
         "transcript_checksum": checksum,
         "configuration": {"transcription": {"audioStreamIndex": 1}},
         "render_configuration": {
+            **(
+                {
+                    "brandingPolicyVersion": 1,
+                    "titleBannerEnabled": True,
+                    "cherbiWatermarkEnabled": True,
+                    "metadataModel": "frozen-model",
+                }
+                if branding_enabled
+                else {}
+            ),
+            **(
+                {"effectsPolicyVersion": 1, "sceneFlipProbability": 100, "audioPitchSemitones": 1.5}
+                if effects_enabled
+                else {}
+            ),
             "clipPolicyVersion": 2,
             "mediaPolicyVersion": 2,
             "subtitleLanguage": "en",
@@ -201,6 +221,17 @@ async def test_full_edges_captions_and_persisted_duration(
         for call in repo.persist_processing_artifact.call_args_list
     }
     preview = artifacts["preview_video"]
+    if effects_enabled:
+        effects = json.loads(
+            store.resolve(artifacts["effects_manifest"]["artifact_path"]).read_bytes()
+        )
+        assert effects["flipIntervalsMs"] == [[0, candidate["end_ms"] - candidate["start_ms"]]]
+        assert effects["audioPitchSemitones"] == 1.5
+        assert preview["metadata"]["renderDecision"]["schemaVersion"] == 2
+    if branding_enabled:
+        assert preview["metadata"]["renderDecision"]["schemaVersion"] == 3
+        assert preview["metadata"]["bannerTitle"] == "The Presenter Takes the Stage"
+        assert {"branding_manifest", "branding_ass", "branding_icon"}.issubset(artifacts)
     assert preview["metadata"]["framingMode"] == "fit_blur"
     assert (
         abs(preview["metadata"]["durationMs"] - (candidate["end_ms"] - candidate["start_ms"])) < 100
@@ -243,6 +274,8 @@ async def test_full_edges_captions_and_persisted_duration(
         return tuple(captioned[offset : offset + 3])
 
     left, right = rgb(10, 160), rgb(170, 160)
+    if effects_enabled:
+        left, right = right, left
     assert left[0] > 180 and left[1] < 70 and left[2] < 70
     assert right[2] > 180 and right[0] < 70 and right[1] < 70
 
