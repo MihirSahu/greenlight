@@ -301,7 +301,7 @@ class YouTubeClient:
     async def get_video(self, token: str, video_id: str) -> Mapping[str, Any] | None:
         response = await self._client.get(
             f"{API_ROOT}/videos",
-            params={"part": "status,processingDetails", "id": video_id},
+            params={"part": "status,processingDetails,contentDetails", "id": video_id},
             headers=self._authorization(token),
         )
         if response.status_code >= 400:
@@ -312,6 +312,25 @@ class YouTubeClient:
             return None
         item = items[0]
         return item if isinstance(item, Mapping) else None
+
+    async def get_videos(self, token: str, video_ids: Sequence[str]) -> list[Mapping[str, Any]]:
+        """Read availability in batches; never infer playback from privacy alone."""
+        if not video_ids or len(video_ids) > 50:
+            raise ValueError("Availability requests require 1–50 video IDs")
+        response = await self._client.get(
+            f"{API_ROOT}/videos",
+            params={"part": "status,processingDetails,contentDetails", "id": ",".join(video_ids)},
+            headers=self._authorization(token),
+            timeout=30,
+        )
+        if response.status_code >= 400:
+            self._raise_request(response)
+        items = self._json(response).get("items")
+        if not isinstance(items, list) or any(
+            not isinstance(item, Mapping) or not isinstance(item.get("id"), str) for item in items
+        ):
+            raise YouTubeRequestError("YouTube returned invalid video data", retryable=True)
+        return items
 
     async def make_public(
         self,
