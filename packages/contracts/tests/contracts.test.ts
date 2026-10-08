@@ -239,6 +239,62 @@ describe("workflow contracts", () => {
     };
     expect(rendering.parse(base).trailingFootageMs).toBe(1_500);
     expect(rendering.parse(base).centerCropScale).toBe(0.75);
+    expect(rendering.parse(base).sceneFlipProbability).toBe(0);
+    expect(rendering.parse(base).audioPitchSemitones).toBe(0);
+    expect(rendering.parse(base)).toMatchObject({
+      titleBannerEnabled: false,
+      cherbiWatermarkEnabled: false,
+      overlayColor: "#000000",
+      overlayOpacity: 0,
+      colorFilter: "none",
+      colorFilterStrength: 100,
+    });
+    expect(
+      rendering.parse({
+        ...base,
+        overlayColor: "#abcdef",
+        overlayOpacity: 50,
+        colorFilter: "warm",
+        colorFilterStrength: 0,
+      }),
+    ).toMatchObject({
+      overlayColor: "#ABCDEF",
+      overlayOpacity: 50,
+      colorFilter: "warm",
+      colorFilterStrength: 0,
+    });
+    for (const visual of [
+      { titleBannerEnabled: "true" },
+      { cherbiWatermarkEnabled: 1 },
+      { overlayColor: "red" },
+      { overlayColor: "#fff" },
+      { overlayColor: "#ffffff,negate" },
+      { overlayOpacity: 51 },
+      { overlayOpacity: -1 },
+      { overlayOpacity: 0.5 },
+      { colorFilter: "unknown" },
+      { colorFilterStrength: -1 },
+      { colorFilterStrength: 101 },
+    ])
+      expect(() => rendering.parse({ ...base, ...visual })).toThrow();
+    for (const sceneFlipProbability of [0, 1, 50, 100]) {
+      expect(
+        rendering.parse({ ...base, sceneFlipProbability }).sceneFlipProbability,
+      ).toBe(sceneFlipProbability);
+    }
+    for (const audioPitchSemitones of [-3, -0.5, 0, 2.5, 3]) {
+      expect(
+        rendering.parse({ ...base, audioPitchSemitones }).audioPitchSemitones,
+      ).toBe(audioPitchSemitones);
+    }
+    for (const sceneFlipProbability of [-1, 101, 0.5, NaN]) {
+      expect(() =>
+        rendering.parse({ ...base, sceneFlipProbability }),
+      ).toThrow();
+    }
+    for (const audioPitchSemitones of [-3.5, 3.5, 0.1, NaN, Infinity]) {
+      expect(() => rendering.parse({ ...base, audioPitchSemitones })).toThrow();
+    }
     for (const centerCropScale of [0.5, 0.63, 0.75, 1]) {
       expect(
         rendering.parse({ ...base, centerCropScale }).centerCropScale,

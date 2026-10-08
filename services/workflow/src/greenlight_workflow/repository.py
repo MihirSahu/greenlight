@@ -176,6 +176,11 @@ class WorkflowRepository:
                             WHERE table_schema = 'public'
                               AND table_name = 'workflow_runs'
                               AND column_name = 'required_action'
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'youtube_uploads'
+                              AND column_name = 'availability_check_token'
                        ) AS healthy
                     """
                 )
@@ -390,10 +395,12 @@ class WorkflowRepository:
     async def delete_source_runs(
         self, source_id: UUID, *, lock_key: int, checkpoint_schema: str
     ) -> AsyncIterator[dict[str, Any]]:
-        """Serialize reset with execution, run creation, and review mutations.
+        """Clear local clips while retaining publication/analytics history.
 
         The caller persists a file-cleanup receipt before this transaction commits.
         No media files may be removed until this context exits successfully.
+        Publication dependencies remain as metadata; their artifacts are pruned.
+        Retained runs are closed with current_node='clips_deleted', never resumed.
         """
         async with self._connection() as connection:
             async with connection.transaction():
@@ -413,7 +420,7 @@ class WorkflowRepository:
                 if await cursor.fetchone() is None:
                     raise SourceNotFoundError(str(source_id))
                 cursor = await connection.execute(
-                    "SELECT id, thread_id, status FROM workflow_runs "
+                    "SELECT id, thread_id, status, current_node FROM workflow_runs "
                     "WHERE source_id = %s ORDER BY id FOR UPDATE",
                     (source_id,),
                 )
@@ -424,28 +431,95 @@ class WorkflowRepository:
                     )
                 run_ids = [run["id"] for run in runs]
                 cursor = await connection.execute(
-                    "SELECT id FROM clip_candidates WHERE source_id = %s ORDER BY id FOR UPDATE",
+                    "SELECT cc.id FROM clip_candidates cc "
+                    "JOIN workflow_runs wr ON wr.id = cc.workflow_run_id "
+                    "WHERE cc.source_id = %s "
+                    "AND wr.current_node IS DISTINCT FROM 'clips_deleted' "
+                    "ORDER BY cc.id FOR UPDATE OF cc",
                     (source_id,),
                 )
                 clips = list(await cursor.fetchall())
-                await connection.execute(
-                    "DELETE FROM analytics_snapshots WHERE youtube_upload_id IN "
-                    "(SELECT id FROM youtube_uploads WHERE workflow_run_id = ANY(%s::uuid[]))",
+                cursor = await connection.execute(
+                    "SELECT id, workflow_run_id FROM youtube_uploads "
+                    "WHERE workflow_run_id = ANY(%s::uuid[]) ORDER BY id FOR UPDATE",
                     (run_ids,),
                 )
-                for table in (
-                    "youtube_uploads",
-                    "workflow_events",
-                    "artifacts",
-                    "clip_candidates",
-                    "transcripts",
-                ):
-                    await connection.execute(
-                        sql.SQL("DELETE FROM {} WHERE workflow_run_id = ANY(%s::uuid[])").format(
-                            sql.Identifier(table)
-                        ),
-                        (run_ids,),
-                    )
+                publications = list(await cursor.fetchall())
+                preserved_run_ids = {item["workflow_run_id"] for item in publications}
+                # Keep every publication receipt, including failed/skipped attempts.
+                # Removing the local bytes cancels unfinished publishing work.
+                await connection.execute(
+                    """
+                    UPDATE youtube_uploads
+                       SET status = 'skipped', ready_at = NULL,
+                           resumable_session_uri_ciphertext = NULL,
+                           error = concat_ws(' ', NULLIF(error, ''),
+                               'Local clips deleted; pending publication stopped.'),
+                           updated_at = now()
+                     WHERE workflow_run_id = ANY(%s::uuid[])
+                       AND status NOT IN ('published', 'skipped')
+                    """,
+                    (run_ids,),
+                )
+                await connection.execute(
+                    """
+                    UPDATE artifacts SET retained = false, updated_at = now()
+                     WHERE workflow_run_id = ANY(%s::uuid[])
+                       AND clip_candidate_id IS NOT NULL AND retained = true
+                    """,
+                    (run_ids,),
+                )
+                # FK dependencies keep the original title, description, selection,
+                # framing and immutable approval binding available for reporting.
+                await connection.execute(
+                    """
+                    DELETE FROM workflow_events e
+                     WHERE e.workflow_run_id = ANY(%s::uuid[])
+                       AND (NOT EXISTS (
+                           SELECT 1 FROM youtube_uploads yu
+                            WHERE yu.workflow_run_id = e.workflow_run_id
+                       ) OR (e.clip_candidate_id IS NOT NULL AND NOT EXISTS (
+                           SELECT 1 FROM youtube_uploads yu
+                            WHERE yu.clip_candidate_id = e.clip_candidate_id
+                       )))
+                    """,
+                    (run_ids,),
+                )
+                await connection.execute(
+                    """
+                    DELETE FROM artifacts a
+                     WHERE a.workflow_run_id = ANY(%s::uuid[])
+                       AND NOT EXISTS (
+                           SELECT 1 FROM youtube_uploads yu
+                            WHERE yu.final_artifact_id = a.id
+                       ) AND NOT EXISTS (
+                           SELECT 1 FROM clip_candidates cc
+                           JOIN youtube_uploads yu ON yu.clip_candidate_id = cc.id
+                            WHERE cc.approved_preview_artifact_id = a.id
+                       )
+                    """,
+                    (run_ids,),
+                )
+                await connection.execute(
+                    """
+                    DELETE FROM clip_candidates cc
+                     WHERE cc.workflow_run_id = ANY(%s::uuid[])
+                       AND NOT EXISTS (
+                           SELECT 1 FROM youtube_uploads yu WHERE yu.clip_candidate_id = cc.id
+                       )
+                    """,
+                    (run_ids,),
+                )
+                await connection.execute(
+                    """
+                    DELETE FROM transcripts t
+                     WHERE t.workflow_run_id = ANY(%s::uuid[])
+                       AND NOT EXISTS (
+                           SELECT 1 FROM clip_candidates cc WHERE cc.transcript_id = t.id
+                       )
+                    """,
+                    (run_ids,),
+                )
                 for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
                     await connection.execute(
                         sql.SQL("DELETE FROM {}.{} WHERE thread_id = ANY(%s::text[])").format(
@@ -454,7 +528,24 @@ class WorkflowRepository:
                         ([run["thread_id"] for run in runs],),
                     )
                 await connection.execute(
-                    "DELETE FROM workflow_runs WHERE source_id = %s", (source_id,)
+                    """
+                    DELETE FROM workflow_runs wr WHERE wr.source_id = %s
+                       AND NOT EXISTS (
+                           SELECT 1 FROM youtube_uploads yu WHERE yu.workflow_run_id = wr.id
+                       )
+                    """,
+                    (source_id,),
+                )
+                await connection.execute(
+                    """
+                    UPDATE workflow_runs SET status = 'completed', current_node = 'clips_deleted',
+                           execution_fence = NULL, ready_at = NULL, required_action = NULL,
+                           pending_resume_payload = NULL, pause_requested_at = NULL,
+                           last_checkpoint_id = NULL, finished_at = COALESCE(finished_at, now()),
+                           state_revision = state_revision + 1, updated_at = now()
+                     WHERE source_id = %s AND current_node IS DISTINCT FROM 'clips_deleted'
+                    """,
+                    (source_id,),
                 )
                 await connection.execute(
                     "UPDATE sources SET status = 'registered', updated_at = now() WHERE id = %s",
@@ -462,7 +553,7 @@ class WorkflowRepository:
                 )
                 yield {
                     "sourceId": str(source_id),
-                    "deletedRuns": len(runs),
+                    "deletedRuns": len(runs) - len(preserved_run_ids),
                     "deletedClips": len(clips),
                     "clipIds": [str(c["id"]) for c in clips],
                 }
@@ -1173,6 +1264,54 @@ class WorkflowRepository:
                         graph_node="analyzer",
                         payload={"candidateCount": len(candidates)},
                     )
+
+    async def persist_generated_metadata(
+        self,
+        *,
+        run_id: UUID,
+        source_id: UUID,
+        execution_fence: int,
+        candidate_id: UUID,
+        metadata: Mapping[str, Any],
+    ) -> None:
+        async with self._connection() as connection:
+            async with connection.transaction():
+                await self._assert_execution_fence(connection, run_id, source_id, execution_fence)
+                cursor = await connection.execute(
+                    """
+                    SELECT publication_metadata, review_status
+                      FROM clip_candidates
+                     WHERE id = %s AND workflow_run_id = %s AND source_id = %s
+                     FOR UPDATE
+                    """,
+                    (candidate_id, run_id, source_id),
+                )
+                row = await cursor.fetchone()
+                if row is None:
+                    raise InvalidWorkflowTransitionError("The metadata candidate is unavailable")
+                saved = row["publication_metadata"]
+                # Retries and resumed workflows must preserve operator-owned metadata.
+                if row["review_status"] != "pending" or "title" in saved or "description" in saved:
+                    return
+                await connection.execute(
+                    """
+                    UPDATE clip_candidates
+                       SET publication_metadata = %s::jsonb,
+                           publication_metadata_revision = publication_metadata_revision + 1,
+                           updated_at = now()
+                     WHERE id = %s AND workflow_run_id = %s AND source_id = %s
+                    """,
+                    (Jsonb({**saved, **metadata}), candidate_id, run_id, source_id),
+                )
+                await self._append_event(
+                    connection,
+                    run_id=run_id,
+                    source_id=source_id,
+                    event_type="scene_metadata_generated",
+                    actor="workflow",
+                    graph_node="previewer",
+                    payload={"clipCandidateId": str(candidate_id), "language": "en"},
+                )
 
     async def get_render_candidate(
         self,
@@ -1992,6 +2131,80 @@ class WorkflowRepository:
             )
             row = await cursor.fetchone()
             return cast(UUID, row["id"]) if row else None
+
+    async def claim_availability_checks(
+        self,
+        upload_id: UUID | None = None,
+    ) -> list[WorkflowRunRecord]:
+        """Lease only observation work, independently of graph execution fences."""
+        token = uuid4()
+        async with self._connection() as connection:
+            cursor = await connection.execute(
+                """
+                WITH due AS (
+                    SELECT id FROM youtube_uploads
+                     WHERE youtube_video_id IS NOT NULL
+                       AND ((%s::uuid IS NULL AND status = 'published'
+                             AND availability_check_after <= now())
+                            OR (id = %s AND (availability_check_token IS NULL
+                                            OR availability_check_after <= now())
+                                AND (viewing_availability ->> 'checkedAt' IS NULL
+                                     OR (viewing_availability ->> 'checkedAt')::timestamptz
+                                        <= now() - interval '30 seconds')))
+                     ORDER BY availability_check_after, id
+                     LIMIT 50 FOR UPDATE SKIP LOCKED
+                )
+                UPDATE youtube_uploads yu
+                   SET availability_check_token = %s,
+                       availability_check_after = now() + interval '5 minutes'
+                  FROM due WHERE yu.id = due.id
+                RETURNING yu.id, yu.youtube_video_id, yu.published_at, yu.created_at,
+                          yu.viewing_availability, yu.availability_check_token
+                """,
+                (upload_id, upload_id, token),
+            )
+            rows: list[WorkflowRunRecord] = list(await cursor.fetchall())
+            if upload_id is not None and not rows:
+                cursor = await connection.execute(
+                    "SELECT id FROM youtube_uploads WHERE id = %s",
+                    (upload_id,),
+                )
+                if await cursor.fetchone() is None:
+                    raise WorkflowNotFoundError("Publication not found")
+                raise InvalidWorkflowTransitionError(
+                    "Availability is being checked, was checked in the last 30 seconds, "
+                    "or has not uploaded"
+                )
+            await connection.commit()
+            return rows
+
+    async def save_viewing_availability(
+        self,
+        upload: Mapping[str, Any],
+        availability: Mapping[str, Any],
+        delay_seconds: int,
+    ) -> bool:
+        async with self._connection() as connection:
+            cursor = await connection.execute(
+                """
+                UPDATE youtube_uploads
+                   SET viewing_availability = %s,
+                       availability_check_after = now() + %s * interval '1 second',
+                       availability_check_token = NULL
+                 WHERE id = %s AND youtube_video_id = %s AND availability_check_token = %s
+                RETURNING id
+                """,
+                (
+                    Jsonb(dict(availability)),
+                    delay_seconds,
+                    upload["id"],
+                    upload["youtube_video_id"],
+                    upload["availability_check_token"],
+                ),
+            )
+            saved = await cursor.fetchone() is not None
+            await connection.commit()
+            return saved
 
     async def list_published_uploads_for_analytics(self) -> list[WorkflowRunRecord]:
         async with self._connection() as connection:

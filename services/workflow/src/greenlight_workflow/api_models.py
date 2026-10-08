@@ -87,6 +87,14 @@ class RenderingConfigurationResponse(APIModel):
     framing_mode: Literal["center_crop", "single_face_tracking", "fit_blur"]
     center_crop_scale: float = Field(default=0.75, ge=0.5, le=1)
     trailing_footage_ms: int = Field(default=1_500, ge=0, le=3_000)
+    scene_flip_probability: int = Field(default=0, ge=0, le=100)
+    audio_pitch_semitones: float = Field(default=0, ge=-3, le=3, multiple_of=0.5)
+    overlay_color: str = Field(default="#000000", pattern=r"^#[0-9a-fA-F]{6}$")
+    overlay_opacity: int = Field(default=0, ge=0, le=50)
+    color_filter: Literal["none", "warm", "cool", "vivid", "monochrome"] = "none"
+    color_filter_strength: int = Field(default=100, ge=0, le=100)
+    title_banner_enabled: bool = False
+    cherbi_watermark_enabled: bool = False
     scene_threshold: float
     face_sample_interval_ms: int
     caption_preset: Literal["clean-lower-third-v1"]

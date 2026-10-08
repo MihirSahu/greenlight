@@ -3,9 +3,10 @@ FROM python:3.12-slim-bookworm AS cpu-base
 ENV PYTHONUNBUFFERED=1
 ENV PATH=/opt/venv/bin:$PATH
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ffmpeg libgl1 libglib2.0-0 libgomp1 \
+    && apt-get install --yes --no-install-recommends ffmpeg fonts-dejavu-core libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && ffmpeg -hide_banner -filters | grep -Eq '^[[:space:]]*[A-Z.]{3}[[:space:]]+ass[[:space:]]' \
+    && ffmpeg -hide_banner -filters | grep -Eq '^[[:space:]]*[A-Z.]{3}[[:space:]]+rubberband[[:space:]]' \
     && python -m venv /opt/venv
 WORKDIR /app
 COPY services/workflow/pyproject.toml services/workflow/pyproject.toml
@@ -35,9 +36,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV PATH=/opt/venv/bin:$PATH
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends python3.12 python3.12-venv ffmpeg libgl1 libglib2.0-0 libgomp1 \
+    && apt-get install --yes --no-install-recommends python3.12 python3.12-venv ffmpeg fonts-dejavu-core libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && ffmpeg -hide_banner -filters | grep -Eq '^[[:space:]]*[A-Z.]{3}[[:space:]]+ass[[:space:]]' \
+    && ffmpeg -hide_banner -filters | grep -Eq '^[[:space:]]*[A-Z.]{3}[[:space:]]+rubberband[[:space:]]' \
     && python3.12 -m venv /opt/venv
 WORKDIR /app
 COPY services/workflow/pyproject.toml services/workflow/pyproject.toml

@@ -41,7 +41,7 @@ async def test_source_reset_is_scoped_and_blocks_unsafe_states(blocked):
                         "status": "running" if blocked == "running" else "waiting_for_review",
                     }
                 )
-            if query.startswith("SELECT id FROM clip_candidates"):
+            if query.startswith("SELECT cc.id FROM clip_candidates"):
                 return ResultCursor({"id": clip_id})
             return ResultCursor(None)
 
@@ -65,11 +65,11 @@ async def test_source_reset_is_scoped_and_blocks_unsafe_states(blocked):
             SourceNotFoundError if blocked == "missing" else InvalidWorkflowTransitionError
         ):
             await reset()
-        assert not any(q.startswith("DELETE") for q, _ in connection.calls)
+        assert not any(q.lstrip().startswith("DELETE") for q, _ in connection.calls)
     else:
         await reset()
-        deletes = [(q, p) for q, p in connection.calls if q.startswith("DELETE")]
-        assert len(deletes) == 10
+        deletes = [(q.lstrip(), p) for q, p in connection.calls if q.lstrip().startswith("DELETE")]
+        assert len(deletes) == 8
         for query, params in deletes:
             assert "WHERE" in query
             assert params in (([run_id],), ([f"workflow-{run_id}"],), (source_id,))
@@ -79,6 +79,8 @@ async def test_source_reset_is_scoped_and_blocks_unsafe_states(blocked):
                     "configuration_snapshots",
                     "youtube_oauth_credentials",
                     "DELETE FROM sources",
+                    "DELETE FROM youtube_uploads",
+                    "DELETE FROM analytics_snapshots",
                 )
             )
 
@@ -139,6 +141,62 @@ class ScriptedConnection(FakeConnection):
     ) -> ResultCursor:
         self.calls.append((query, parameters))
         return ResultCursor(next(self.rows))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["new", "saved", "approved", "lost_fence"])
+async def test_generated_metadata_is_fenced_and_preserves_saved_decisions(mode) -> None:
+    repository = WorkflowRepository("postgresql://unused")
+    run_id, source_id, candidate_id = uuid4(), uuid4(), uuid4()
+    saved = {"categoryId": "22", "madeForKids": True}
+    if mode == "saved":
+        saved["title"] = "Operator edit"
+    connection = ScriptedConnection(
+        [
+            None if mode == "lost_fence" else {"owned": 1},
+            {
+                "publication_metadata": saved,
+                "review_status": "approved" if mode == "approved" else "pending",
+            },
+            None,
+            None,
+        ]
+    )
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield connection
+
+    repository._connection = fake_connection
+    metadata = {"title": "English title", "description": "English description", "tags": ["scene"]}
+    if mode == "lost_fence":
+        with pytest.raises(InvalidWorkflowTransitionError):
+            await repository.persist_generated_metadata(
+                run_id=run_id,
+                source_id=source_id,
+                candidate_id=candidate_id,
+                execution_fence=73,
+                metadata=metadata,
+            )
+    else:
+        await repository.persist_generated_metadata(
+            run_id=run_id,
+            source_id=source_id,
+            candidate_id=candidate_id,
+            execution_fence=73,
+            metadata=metadata,
+        )
+    assert connection.transaction_entries == 1
+    assert "execution_fence = %s" in connection.calls[0][0]
+    if mode != "new":
+        assert not any("UPDATE" in query and "SET" in query for query, _ in connection.calls)
+    else:
+        query, params = connection.calls[2]
+        assert "publication_metadata_revision = publication_metadata_revision + 1" in query
+        assert "review_revision" not in query and "publication_authorized_at" not in query
+        assert params[0].obj == {**saved, **metadata}
+        assert params[1:] == (candidate_id, run_id, source_id)
+        assert "scene_metadata_generated" in connection.calls[3][1]
 
 
 def test_serialize_run_preserves_the_required_operator_action() -> None:
@@ -961,3 +1019,46 @@ async def test_pause_monitor_reuses_one_autocommit_connection(
     assert FakePauseAsyncConnection.connect_kwargs[0]["autocommit"] is True
     assert len(FakePauseAsyncConnection.connection.calls) == 2
     assert FakePauseAsyncConnection.connection.closed
+
+
+@pytest.mark.asyncio
+async def test_availability_leases_are_durable_batched_and_independent_of_completed_run():
+    upload = {"id": uuid4(), "youtube_video_id": "video-1"}
+    connection = ScriptedConnection([upload])
+    repository = WorkflowRepository("postgresql://unused")
+
+    @asynccontextmanager
+    async def connect():
+        yield connection
+
+    repository._connection = connect
+    assert await repository.claim_availability_checks() == [upload]
+    query, params = connection.calls[0]
+    assert "FOR UPDATE SKIP LOCKED" in query
+    assert "LIMIT 50" in query
+    assert "interval '5 minutes'" in query
+    assert "status = 'published'" in query
+    assert "workflow_runs" not in query
+    assert params[:2] == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_availability_save_requires_current_lease_and_video_without_touching_upload(saved):
+    upload = {"id": uuid4(), "youtube_video_id": "video-1", "availability_check_token": uuid4()}
+    connection = ScriptedConnection([{"id": upload["id"]} if saved else None])
+    repository = WorkflowRepository("postgresql://unused")
+
+    @asynccontextmanager
+    async def connect():
+        yield connection
+
+    repository._connection = connect
+    assert (
+        await repository.save_viewing_availability(upload, {"status": "restricted"}, 120) is saved
+    )
+    query, params = connection.calls[0]
+    assert "AND youtube_video_id = %s AND availability_check_token = %s" in query
+    assert "SET status" not in query
+    assert "updated_at" not in query
+    assert params[2:] == (upload["id"], "video-1", upload["availability_check_token"])

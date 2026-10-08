@@ -285,6 +285,20 @@ export const processingConfigurationSchema = z
       framingMode: z.enum(["center_crop", "single_face_tracking", "fit_blur"]),
       centerCropScale: z.number().min(0.5).max(1).default(0.75),
       trailingFootageMs: z.number().int().min(0).max(3_000).default(1_500),
+      sceneFlipProbability: z.number().int().min(0).max(100).default(0),
+      audioPitchSemitones: z.number().min(-3).max(3).multipleOf(0.5).default(0),
+      overlayColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .transform((value) => value.toUpperCase())
+        .default("#000000"),
+      overlayOpacity: z.number().int().min(0).max(50).default(0),
+      colorFilter: z
+        .enum(["none", "warm", "cool", "vivid", "monochrome"])
+        .default("none"),
+      colorFilterStrength: z.number().int().min(0).max(100).default(100),
+      titleBannerEnabled: z.boolean().default(false),
+      cherbiWatermarkEnabled: z.boolean().default(false),
       sceneThreshold: z.number().min(0.01).max(1),
       faceSampleIntervalMs: z.number().int().min(100).max(5_000),
       captionPreset: z.literal("clean-lower-third-v1"),
@@ -339,3 +353,28 @@ export const sourceResetResponseSchema = z.object({
   warning: z.string().nullable(),
 });
 export type SourceResetResponse = z.infer<typeof sourceResetResponseSchema>;
+
+// Viewing observations are independent of upload progress and never establish strike status.
+export const viewingAvailabilitySchema = z.object({
+  status: z.enum([
+    "checking",
+    "no_restriction_reported",
+    "restricted",
+    "blocked_worldwide",
+    "unavailable",
+    "private",
+    "processing",
+    "unknown",
+  ]),
+  reason: z.string(),
+  checkedAt: z.iso.datetime(),
+  lastSuccessfulCheckAt: z.iso.datetime().nullable(),
+  allowedCountries: z.array(z.string().regex(/^[A-Z]{2}$/)).nullable(),
+  blockedCountries: z.array(z.string().regex(/^[A-Z]{2}$/)).nullable(),
+  evidence: z.record(z.string(), z.unknown()),
+  error: z.string().nullable(),
+  failureCount: z.number().int().nonnegative(),
+  claimStatus: z.literal("unknown"),
+  strikeStatus: z.literal("unknown"),
+});
+export type ViewingAvailability = z.infer<typeof viewingAvailabilitySchema>;

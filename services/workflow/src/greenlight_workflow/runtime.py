@@ -13,6 +13,7 @@ from psycopg import Error as PsycopgError
 
 from .advisory_lock import AdvisoryLockConnectionLost, ExecutorAdvisoryLock
 from .analytics import AnalyticsService
+from .availability import AvailabilityService
 from .checkpoint import CheckpointManager
 from .config import Settings
 from .graph import CURRENT_GRAPH_VERSION, GraphRegistry, WorkflowContext
@@ -28,6 +29,7 @@ from .repository import (
     WorkflowRunRecord,
 )
 from .retention import ArtifactCleanupSummary, ArtifactRetentionService
+from .scene_effects import validate_effect_settings, validate_visual_settings
 from .scene_metadata import SceneMetadataService
 from .selection import AnalysisRetryableError, AnalysisService
 from .source_reset import SourceResetService
@@ -56,11 +58,14 @@ class WorkflowRuntime:
         self.repository = WorkflowRepository(settings.database_url)
         self.ingestion = IngestionService(settings, self.repository)
         self.analysis = AnalysisService(settings, self.repository)
-        self.rendering = RenderingService(settings, self.repository)
+        self.scene_metadata = SceneMetadataService(settings)
+        self.rendering = RenderingService(
+            settings, self.repository, scene_metadata=self.scene_metadata
+        )
         self.publishing = PublishingService(settings, self.repository)
+        self.availability = AvailabilityService(self.repository, self.publishing.youtube)
         self.analytics = AnalyticsService(self.repository, self.publishing.youtube)
         self.retention = ArtifactRetentionService(settings, self.repository)
-        self.scene_metadata = SceneMetadataService(settings)
         self.source_reset = SourceResetService(settings, self.repository)
         self.scanner = SourceScanner(settings, self.repository)
         self.registry = GraphRegistry()
@@ -80,6 +85,7 @@ class WorkflowRuntime:
         self._checkpointer: AsyncPostgresSaver | None = None
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._availability_task: asyncio.Task[None] | None = None
         self._log = get_logger().bind(component="workflow_runtime")
 
     async def start(self) -> None:
@@ -88,6 +94,10 @@ class WorkflowRuntime:
         self._stop_event.clear()
         self.running = True
         self._task = asyncio.create_task(self._run_loop(), name="workflow-executor")
+        self._availability_task = asyncio.create_task(
+            self._availability_loop(),
+            name="youtube-availability",
+        )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -95,6 +105,11 @@ class WorkflowRuntime:
             self._task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._task
+        if self._availability_task is not None:
+            self._availability_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._availability_task
+            self._availability_task = None
         await self._reset_checkpoint_storage()
         await self.analysis.aclose()
         await self.publishing.aclose()
@@ -198,6 +213,14 @@ class WorkflowRuntime:
         rendering.setdefault("framingMode", self.settings.framing_mode)
         rendering.setdefault("centerCropScale", self.settings.center_crop_scale)
         rendering.setdefault("trailingFootageMs", self.settings.trailing_footage_ms)
+        rendering.setdefault("sceneFlipProbability", self.settings.scene_flip_probability)
+        rendering.setdefault("audioPitchSemitones", self.settings.audio_pitch_semitones)
+        rendering.setdefault("overlayColor", self.settings.overlay_color)
+        rendering.setdefault("overlayOpacity", self.settings.overlay_opacity)
+        rendering.setdefault("colorFilter", self.settings.color_filter)
+        rendering.setdefault("colorFilterStrength", self.settings.color_filter_strength)
+        rendering.setdefault("titleBannerEnabled", self.settings.title_banner_enabled)
+        rendering.setdefault("cherbiWatermarkEnabled", self.settings.cherbi_watermark_enabled)
         rendering.setdefault("sceneThreshold", self.settings.scene_threshold)
         rendering.setdefault("faceSampleIntervalMs", self.settings.face_sample_interval_ms)
         rendering.setdefault("captionPreset", "clean-lower-third-v1")
@@ -224,6 +247,14 @@ class WorkflowRuntime:
                     "OpenAI transcription requires OPENAI_API_KEY on the workflow service"
                 )
         rendering = effective["rendering"]
+        try:
+            validate_effect_settings(rendering)
+            rendering.update(validate_visual_settings(rendering))
+            for key in ("titleBannerEnabled", "cherbiWatermarkEnabled"):
+                if not isinstance(rendering[key], bool):
+                    raise ValueError("Video branding toggles must be booleans")
+        except ValueError as error:
+            raise InvalidWorkflowConfigurationError(str(error)) from error
         scale = rendering["centerCropScale"]
         if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0.5 <= scale <= 1:
             raise InvalidWorkflowConfigurationError("Center crop zoom must be between 50% and 100%")
@@ -371,6 +402,26 @@ class WorkflowRuntime:
                 return result
         except PsycopgError as error:
             raise RepositoryUnavailableError("PostgreSQL is unavailable") from error
+
+    async def _availability_loop(self) -> None:
+        # Independent of workflow completion and long-running rendering operations.
+        while not self._stop_event.is_set():
+            try:
+                if (
+                    self.database_ready
+                    and self.settings.workflow_executor_enabled
+                    and not await self.repository.is_global_paused()
+                ):
+                    await self.availability.check_due()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Observation failures must never reset checkpoint storage or fail a run.
+                self._log.exception("youtube_availability_check_failed")
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=30)
+            except TimeoutError:
+                pass
 
     async def _run_loop(self) -> None:
         self._log.info(

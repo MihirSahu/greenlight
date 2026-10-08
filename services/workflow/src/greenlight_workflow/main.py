@@ -34,6 +34,7 @@ from .api_models import (
     YouTubeOAuthStartResponse,
 )
 from .artifact_store import ArtifactPathError
+from .availability import ViewingAvailability
 from .config import (
     Settings,
     get_settings,
@@ -385,6 +386,10 @@ def create_app(
             effective_configuration["clipPolicyVersion"] = 2
             effective_configuration["mediaPolicyVersion"] = 2
             effective_configuration["framingPolicyVersion"] = 3
+            effective_configuration["effectsPolicyVersion"] = 2
+            effective_configuration["metadataPolicyVersion"] = 1
+            effective_configuration["metadataModel"] = configured_settings.metadata_model
+            effective_configuration["brandingPolicyVersion"] = 1
             run = await runtime.repository.create_run(
                 source_id,
                 CURRENT_GRAPH_VERSION,
@@ -426,6 +431,24 @@ def create_app(
             )
         except WorkflowNotFoundError as error:
             raise HTTPException(status_code=404, detail="Workflow not found") from error
+        except InvalidWorkflowTransitionError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except RepositoryUnavailableError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.post(
+        "/v1/publications/{upload_id}/availability/refresh",
+        response_model=ViewingAvailability,
+        dependencies=[Depends(require_internal_token)],
+    )
+    async def refresh_publication_availability(
+        upload_id: UUID,
+        runtime: RuntimeDependency,
+    ) -> ViewingAvailability:
+        try:
+            return (await runtime.availability.check_due(upload_id))[0]
+        except WorkflowNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
         except InvalidWorkflowTransitionError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except RepositoryUnavailableError as error:

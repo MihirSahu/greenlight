@@ -25,6 +25,10 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 *.egg-info/
 dist/
 build/
@@ -55,6 +59,9 @@ build/
 .idea/
 .DS_Store
 Thumbs.db
+*.swp
+*.swo
+*~
 # Local golden-media fixtures and reports
 /services/workflow/evaluations/fixtures/
 /services/workflow/evaluations/manifest.local.json

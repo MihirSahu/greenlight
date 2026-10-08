@@ -503,6 +503,10 @@ async def test_run_creation_persists_materialized_effective_configuration() -> N
     assert runtime.repository.created_configuration["clipPolicyVersion"] == 2
     assert runtime.repository.created_configuration["mediaPolicyVersion"] == 2
     assert runtime.repository.created_configuration["framingPolicyVersion"] == 3
+    assert runtime.repository.created_configuration["brandingPolicyVersion"] == 1
+    assert runtime.repository.created_configuration["effectsPolicyVersion"] == 2
+    assert runtime.repository.created_configuration["metadataPolicyVersion"] == 1
+    assert runtime.repository.created_configuration["metadataModel"] == "gpt-5.6-luna"
     assert runtime.repository.created_configuration["selection"]["model"] == "example"
     assert runtime.repository.created_configuration["transcription"]["model"] == "large-v3"
 
@@ -759,7 +763,7 @@ async def test_scene_metadata_requires_auth_and_valid_inputs() -> None:
     runtime = FakeRuntime()
     service = AsyncMock()
     service.generate.return_value = SceneMetadata(
-        title="Live demo", description="The demo begins."
+        title="Live demo", description="The demo begins.", tags=["live demo"]
     )
     cast(Any, runtime).scene_metadata = service
     app = create_app(
@@ -783,3 +787,44 @@ async def test_scene_metadata_requires_auth_and_valid_inputs() -> None:
     assert valid.json()["title"] == "Live demo"
     assert failed.status_code == 503
     assert failed.json()["detail"] == "Generation unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "busy", "missing", "unavailable", "unauthorized"])
+async def test_refresh_publication_availability_api(outcome):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from greenlight_workflow.availability import classify_video
+    from greenlight_workflow.repository import RepositoryUnavailableError, WorkflowNotFoundError
+
+    runtime = FakeRuntime()
+    upload_id = uuid4()
+    check = AsyncMock(return_value=[classify_video(None, datetime.now(UTC))])
+    if outcome == "busy":
+        check.side_effect = InvalidWorkflowTransitionError("Already checking")
+    elif outcome == "missing":
+        check.side_effect = WorkflowNotFoundError("Not found")
+    elif outcome == "unavailable":
+        check.side_effect = RepositoryUnavailableError("Unavailable")
+    runtime.availability = SimpleNamespace(check_due=check)
+    app = create_app(
+        Settings(workflow_executor_enabled=False, workflow_service_token="test-token"), runtime
+    )
+    async with app_client(app) as client:
+        response = await client.post(
+            f"/v1/publications/{upload_id}/availability/refresh",
+            headers={} if outcome == "unauthorized" else {"x-greenlight-token": "test-token"},
+        )
+    assert (
+        response.status_code
+        == {"ok": 200, "busy": 409, "missing": 404, "unavailable": 503, "unauthorized": 401}[
+            outcome
+        ]
+    )
+    if outcome == "unauthorized":
+        check.assert_not_awaited()
+    else:
+        check.assert_awaited_once_with(upload_id)
+    if outcome == "ok":
+        assert response.json()["strikeStatus"] == "unknown"

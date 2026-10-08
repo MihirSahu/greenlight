@@ -184,6 +184,61 @@ def test_run_configuration_materializes_runtime_defaults_once() -> None:
     assert "framingPolicyVersion" not in effective
     assert effective["rendering"]["trailingFootageMs"] == 1500
     assert effective["rendering"]["centerCropScale"] == 0.75
+    assert "effectsPolicyVersion" not in effective
+    assert effective["rendering"]["sceneFlipProbability"] == 0
+    assert effective["rendering"]["audioPitchSemitones"] == 0
+    assert effective["rendering"]["overlayOpacity"] == 0
+    assert effective["rendering"]["colorFilter"] == "none"
+
+
+def test_effects_settings_are_validated_and_frozen_without_media_work(monkeypatch) -> None:
+    from greenlight_workflow import scene_effects
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Settings validation must not start scene analysis")
+
+    monkeypatch.setattr(scene_effects, "source_scene_map", forbidden)
+    runtime = WorkflowRuntime(Settings(_env_file=None))
+    snapshot = {"rendering": {"sceneFlipProbability": 50, "audioPitchSemitones": -1.5}}
+    effective = runtime.validate_configuration(snapshot)
+    snapshot["rendering"]["sceneFlipProbability"] = 0
+    assert effective["rendering"]["sceneFlipProbability"] == 50
+    assert effective["rendering"]["audioPitchSemitones"] == -1.5
+    for probability in [-1, 101, 2.5, True, "50"]:
+        with pytest.raises(InvalidWorkflowConfigurationError, match="probability"):
+            runtime.validate_configuration({"rendering": {"sceneFlipProbability": probability}})
+    for pitch in [-3.5, 3.5, 0.1, True, float("nan")]:
+        with pytest.raises(InvalidWorkflowConfigurationError, match="pitch"):
+            runtime.validate_configuration({"rendering": {"audioPitchSemitones": pitch}})
+
+
+def test_visual_settings_are_validated_and_frozen() -> None:
+    runtime = WorkflowRuntime(Settings(_env_file=None))
+    snapshot = {
+        "rendering": {
+            "overlayColor": "#ab1234",
+            "overlayOpacity": 20,
+            "colorFilter": "vivid",
+            "colorFilterStrength": 75,
+        }
+    }
+    effective = runtime.validate_configuration(snapshot)
+    snapshot["rendering"]["overlayOpacity"] = 0
+    assert effective["rendering"]["overlayOpacity"] == 20
+    assert effective["rendering"]["overlayColor"] == "#AB1234"
+    assert effective["rendering"]["colorFilterStrength"] == 75
+    for visual in [
+        {"overlayColor": "#fff"},
+        {"overlayColor": "red,negate"},
+        {"overlayOpacity": 51},
+        {"overlayOpacity": True},
+        {"colorFilter": "invalid"},
+        {"colorFilter": []},
+        {"colorFilterStrength": float("nan")},
+        {"colorFilterStrength": 100.5},
+    ]:
+        with pytest.raises(InvalidWorkflowConfigurationError):
+            runtime.validate_configuration({"rendering": visual})
 
 
 def test_center_crop_zoom_is_materialized_validated_and_frozen() -> None:

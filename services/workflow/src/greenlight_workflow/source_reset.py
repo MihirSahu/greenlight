@@ -1,4 +1,4 @@
-"""Source-scoped run reset with retryable removal of generated clip files."""
+"""Source-scoped local clip cleanup that preserves publication history."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class SourceResetService:
                 item.unlink(missing_ok=True)
         except (OSError, ArtifactPathError):
             warning = (
-                "Run history was deleted, but some clip files remain. "
+                "Publication and analytics history was kept, but some clip files remain. "
                 "Click Delete clips again to retry cleanup."
             )
         return {
