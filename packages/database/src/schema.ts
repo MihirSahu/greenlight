@@ -404,6 +404,16 @@ export const youtubeUploads = pgTable(
       .default({}),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     lastReconciledAt: timestamp("last_reconciled_at", { withTimezone: true }),
+    viewingAvailability: jsonb("viewing_availability")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    availabilityCheckAfter: timestamp("availability_check_after", {
+      withTimezone: true,
+    })
+      .notNull()
+      .defaultNow(),
+    availabilityCheckToken: uuid("availability_check_token"),
     error: text("error"),
     ...timestamps,
   },
@@ -414,6 +424,7 @@ export const youtubeUploads = pgTable(
       .on(table.youtubeVideoId)
       .where(sql`${table.youtubeVideoId} IS NOT NULL`),
     index("youtube_uploads_dispatch_idx").on(table.status, table.readyAt),
+    index("youtube_uploads_availability_idx").on(table.availabilityCheckAfter),
   ],
 );
 
