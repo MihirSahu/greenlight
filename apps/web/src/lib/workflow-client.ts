@@ -3,6 +3,10 @@ import "server-only";
 import { z } from "zod";
 
 import {
+  sampleSchema,
+  sampleListSchema,
+  sampleClipListSchema,
+  type SampleRequest,
   viewingAvailabilitySchema,
   analyticsSyncResponseSchema,
   artifactCleanupResponseSchema,
@@ -286,5 +290,53 @@ export async function refreshPublicationAvailability(uploadId: string) {
     await request(`/v1/publications/${uploadId}/availability/refresh`, {
       method: "POST",
     }),
+  );
+}
+
+export async function listSamples() {
+  return sampleListSchema.parse(await request("/v1/samples"));
+}
+
+export async function getSample(sampleId: string) {
+  return sampleSchema.parse(await request(`/v1/samples/${sampleId}`));
+}
+
+export async function createSample(body: SampleRequest) {
+  return sampleSchema.parse(
+    await request("/v1/samples", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+export async function deleteSample(sampleId: string) {
+  return request(`/v1/samples/${sampleId}`, { method: "DELETE" });
+}
+
+export async function listSampleClips(sourceId: string, offset = 0) {
+  return sampleClipListSchema.parse(
+    await request(
+      `/v1/sources/${sourceId}/sample-clips?limit=100&offset=${offset}`,
+    ),
+  );
+}
+
+export async function getSampleVideo(
+  sampleId: string,
+  range: string | null,
+  signal?: AbortSignal,
+) {
+  const headers = new Headers({ accept: "video/mp4" });
+  if (range) headers.set("range", range);
+  if (environment.WORKFLOW_SERVICE_TOKEN)
+    headers.set("x-greenlight-token", environment.WORKFLOW_SERVICE_TOKEN);
+  return fetch(
+    new URL(`/v1/samples/${sampleId}/video`, environment.WORKFLOW_SERVICE_URL),
+    {
+      headers,
+      cache: "no-store",
+      signal,
+    },
   );
 }

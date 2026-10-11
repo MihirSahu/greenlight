@@ -1,9 +1,9 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Save } from "lucide-react";
+import { FlaskConical, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   processingConfigurationSchema,
@@ -19,10 +19,24 @@ export function SettingsForm({
   defaultLocalModel,
   initialRevision,
   initialConfiguration,
+  onGenerate,
+  onConfigurationChange,
+  controls,
+  result,
+  busy = false,
+  existingClip = false,
+  sampleQuality = "preview",
 }: {
   defaultLocalModel: string;
   initialRevision: number;
   initialConfiguration: ProcessingConfiguration;
+  onGenerate?: (configuration: ProcessingConfiguration) => Promise<void>;
+  onConfigurationChange?: (configuration: ProcessingConfiguration) => void;
+  controls?: React.ReactNode;
+  result?: React.ReactNode;
+  busy?: boolean;
+  existingClip?: boolean;
+  sampleQuality?: "preview" | "final";
 }) {
   const client = useQueryClient();
   const router = useRouter();
@@ -32,6 +46,9 @@ export function SettingsForm({
     localTranscriptionModel(initialConfiguration, defaultLocalModel),
   );
   const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    onConfigurationChange?.(configuration);
+  }, [configuration, onConfigurationChange]);
   const mutation = useMutation({
     mutationFn: async () => {
       setSaved(false);
@@ -40,6 +57,10 @@ export function SettingsForm({
         throw new Error(
           parsed.error.issues[0]?.message ?? "Settings are invalid.",
         );
+      if (onGenerate) {
+        await onGenerate(parsed.data);
+        return { revision, configuration: parsed.data };
+      }
       const response = await fetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
@@ -61,6 +82,7 @@ export function SettingsForm({
       };
     },
     onSuccess: async (result) => {
+      if (onGenerate) return;
       setRevision(result.revision);
       setConfiguration(result.configuration);
       setSaved(true);
@@ -104,218 +126,238 @@ export function SettingsForm({
         mutation.mutate();
       }}
     >
-      <fieldset className="contents" disabled={mutation.isPending}>
+      {controls}
+      {result}
+      <fieldset className="contents" disabled={mutation.isPending || busy}>
         <div className="grid w-full min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="flex min-w-0 flex-col gap-[18px]">
-            <SettingsCard
-              description="Speech recognition and timestamp generation."
-              id="transcription"
-              title="Transcription"
-            >
-              <Row
-                hint="Where speech recognition runs"
-                label="Transcription provider"
+            {existingClip ? (
+              <p className="text-sm text-[#9aa1ae]">
+                Existing clips keep their original dialogue, audio track, and
+                timing. Only rendering settings apply.
+              </p>
+            ) : null}
+            <fieldset className="contents" disabled={existingClip}>
+              <SettingsCard
+                description="Speech recognition and timestamp generation."
+                id="transcription"
+                title="Transcription"
               >
-                <select
-                  className={selectClass}
-                  onChange={(event) => {
-                    const provider = event.target.value as
-                      "faster-whisper" | "openai";
-                    setConfiguration((current) => ({
-                      ...current,
-                      transcription: {
-                        ...current.transcription,
-                        provider,
-                        model: provider === "openai" ? "whisper-1" : localModel,
-                        localModel:
-                          current.transcription.provider === "faster-whisper" &&
-                          current.transcription.model.trim()
-                            ? current.transcription.model
-                            : localModel,
-                      },
-                    }));
-                  }}
-                  value={configuration.transcription.provider}
-                >
-                  <option value="faster-whisper">Local · faster-whisper</option>
-                  <option value="openai">OpenAI · Whisper API</option>
-                </select>
-              </Row>
-              {configuration.transcription.provider === "openai" ? (
-                <div className="border-b border-[#2b303b] px-[22px] py-4 text-sm text-[#aab1bf]">
-                  Uses whisper-1 with word timestamps. Audio is sent to OpenAI
-                  using the same API key as clip analysis. Transcription is
-                  billed separately from clip analysis.
-                </div>
-              ) : (
                 <Row
-                  hint="Quality and compute tradeoff"
-                  label="Local Whisper model"
+                  hint="Where speech recognition runs"
+                  label="Transcription provider"
                 >
-                  <Input
+                  <select
+                    className={selectClass}
                     onChange={(event) => {
-                      const model = event.target.value;
-                      if (model.trim()) setLocalModel(model);
+                      const provider = event.target.value as
+                        "faster-whisper" | "openai";
                       setConfiguration((current) => ({
                         ...current,
                         transcription: {
                           ...current.transcription,
-                          model,
-                          localModel: model.trim()
-                            ? model
-                            : current.transcription.localModel,
+                          provider,
+                          model:
+                            provider === "openai" ? "whisper-1" : localModel,
+                          localModel:
+                            current.transcription.provider ===
+                              "faster-whisper" &&
+                            current.transcription.model.trim()
+                              ? current.transcription.model
+                              : localModel,
                         },
                       }));
                     }}
-                    value={configuration.transcription.model}
+                    value={configuration.transcription.provider}
+                  >
+                    <option value="faster-whisper">
+                      Local · faster-whisper
+                    </option>
+                    <option value="openai">OpenAI · Whisper API</option>
+                  </select>
+                </Row>
+                {configuration.transcription.provider === "openai" ? (
+                  <div className="border-b border-[#2b303b] px-[22px] py-4 text-sm text-[#aab1bf]">
+                    Uses whisper-1 with word timestamps. Audio is sent to OpenAI
+                    using the same API key as clip analysis. Transcription is
+                    billed separately from clip analysis.
+                  </div>
+                ) : (
+                  <Row
+                    hint="Quality and compute tradeoff"
+                    label="Local Whisper model"
+                  >
+                    <Input
+                      onChange={(event) => {
+                        const model = event.target.value;
+                        if (model.trim()) setLocalModel(model);
+                        setConfiguration((current) => ({
+                          ...current,
+                          transcription: {
+                            ...current.transcription,
+                            model,
+                            localModel: model.trim()
+                              ? model
+                              : current.transcription.localModel,
+                          },
+                        }));
+                      }}
+                      value={configuration.transcription.model}
+                    />
+                  </Row>
+                )}
+                <Row
+                  hint="Blank detects source speech automatically. Captions are translated to English."
+                  label="Source language"
+                >
+                  <Input
+                    onChange={(event) =>
+                      setTranscription(
+                        "language",
+                        event.target.value.trim() || null,
+                      )
+                    }
+                    placeholder="Auto-detect"
+                    value={configuration.transcription.language ?? ""}
                   />
                 </Row>
-              )}
-              <Row
-                hint="Blank detects source speech automatically. Captions are translated to English."
-                label="Source language"
-              >
-                <Input
-                  onChange={(event) =>
-                    setTranscription(
-                      "language",
-                      event.target.value.trim() || null,
-                    )
-                  }
-                  placeholder="Auto-detect"
-                  value={configuration.transcription.language ?? ""}
-                />
-              </Row>
-              {configuration.transcription.provider === "faster-whisper" ? (
-                <>
-                  <Row hint="Auto, CPU, or CUDA" label="Compute device">
-                    <select
-                      className={selectClass}
-                      onChange={(event) =>
-                        setTranscription(
-                          "device",
-                          event.target.value as "auto" | "cpu" | "cuda",
-                        )
-                      }
-                      value={configuration.transcription.device}
-                    >
-                      <option value="auto">Auto</option>
-                      <option value="cpu">CPU</option>
-                      <option value="cuda">CUDA</option>
-                    </select>
-                  </Row>
-                  <Row hint="Inference precision" label="Compute type">
-                    <Input
-                      onChange={(event) =>
-                        setTranscription("computeType", event.target.value)
-                      }
-                      value={configuration.transcription.computeType}
-                    />
-                  </Row>
-                  <Row hint="Accuracy and latency tradeoff" label="Beam size">
-                    <NumberInput
-                      max={20}
-                      min={1}
-                      onChange={(value) => setTranscription("beamSize", value)}
-                      value={configuration.transcription.beamSize}
-                    />
-                  </Row>
-                </>
-              ) : null}
-            </SettingsCard>
+                {configuration.transcription.provider === "faster-whisper" ? (
+                  <>
+                    <Row hint="Auto, CPU, or CUDA" label="Compute device">
+                      <select
+                        className={selectClass}
+                        onChange={(event) =>
+                          setTranscription(
+                            "device",
+                            event.target.value as "auto" | "cpu" | "cuda",
+                          )
+                        }
+                        value={configuration.transcription.device}
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="cpu">CPU</option>
+                        <option value="cuda">CUDA</option>
+                      </select>
+                    </Row>
+                    <Row hint="Inference precision" label="Compute type">
+                      <Input
+                        onChange={(event) =>
+                          setTranscription("computeType", event.target.value)
+                        }
+                        value={configuration.transcription.computeType}
+                      />
+                    </Row>
+                    <Row hint="Accuracy and latency tradeoff" label="Beam size">
+                      <NumberInput
+                        max={20}
+                        min={1}
+                        onChange={(value) =>
+                          setTranscription("beamSize", value)
+                        }
+                        value={configuration.transcription.beamSize}
+                      />
+                    </Row>
+                  </>
+                ) : null}
+              </SettingsCard>
 
-            <SettingsCard
-              description="Create many useful clips without flooding review."
-              id="analysis-and-volume"
-              title="Analysis & volume guard"
-            >
-              <Row
-                hint="OpenAI model used for span selection"
-                label="Analyzer model"
+              <SettingsCard
+                description="Create many useful clips without flooding review."
+                id="analysis-and-volume"
+                title="Analysis & volume guard"
               >
-                <Input
-                  onChange={(event) =>
-                    setSelection("model", event.target.value)
-                  }
-                  value={configuration.selection.model}
-                />
-              </Row>
-              <Row hint="Selection prompt contract" label="Prompt revision">
-                <Input
-                  onChange={(event) =>
-                    setSelection("promptRevision", event.target.value)
-                  }
-                  value={configuration.selection.promptRevision}
-                />
-              </Row>
-              <div className="grid gap-px bg-[#2b303b] sm:grid-cols-2">
-                <CompactNumber
-                  label="Warning threshold"
-                  min={1}
-                  onChange={(value) => setSelection("warningThreshold", value)}
-                  value={configuration.selection.warningThreshold}
-                />
-                <CompactNumber
-                  label="Hard ceiling"
-                  min={1}
-                  onChange={(value) => setSelection("hardCeiling", value)}
-                  value={configuration.selection.hardCeiling}
-                />
-                <CompactNumber
-                  label="Minimum duration (ms)"
-                  min={1_000}
-                  onChange={(value) => setSelection("minDurationMs", value)}
-                  step={1_000}
-                  value={configuration.selection.minDurationMs}
-                />
-                <CompactNumber
-                  label="Maximum duration (ms)"
-                  min={1_001}
-                  onChange={(value) => setSelection("maxDurationMs", value)}
-                  step={1}
-                  value={configuration.selection.maxDurationMs}
-                />
-              </div>
-              <details className="border-t border-[#2b303b] px-[22px] py-4 text-sm">
-                <summary className="cursor-pointer font-bold text-[#c4cad5]">
-                  Advanced analysis settings
-                </summary>
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <MiniNumber
-                    label="Chunk words"
-                    value={configuration.selection.chunkSizeWords}
-                    onChange={(value) => setSelection("chunkSizeWords", value)}
-                  />
-                  <MiniNumber
-                    label="Overlap words"
-                    value={configuration.selection.chunkOverlapWords}
-                    onChange={(value) =>
-                      setSelection("chunkOverlapWords", value)
+                <Row
+                  hint="OpenAI model used for span selection"
+                  label="Analyzer model"
+                >
+                  <Input
+                    onChange={(event) =>
+                      setSelection("model", event.target.value)
                     }
+                    value={configuration.selection.model}
                   />
-                  <MiniNumber
-                    label="Silence gap (ms)"
-                    value={configuration.selection.silenceGapMs}
-                    onChange={(value) => setSelection("silenceGapMs", value)}
-                  />
-                  <MiniNumber
-                    label="Boundary words"
-                    value={configuration.selection.boundaryWindowWords}
-                    onChange={(value) =>
-                      setSelection("boundaryWindowWords", value)
+                </Row>
+                <Row hint="Selection prompt contract" label="Prompt revision">
+                  <Input
+                    onChange={(event) =>
+                      setSelection("promptRevision", event.target.value)
                     }
+                    value={configuration.selection.promptRevision}
                   />
-                  <MiniNumber
-                    label="Overlap threshold"
-                    value={configuration.selection.overlapThreshold}
-                    step={0.01}
+                </Row>
+                <div className="grid gap-px bg-[#2b303b] sm:grid-cols-2">
+                  <CompactNumber
+                    label="Warning threshold"
+                    min={1}
                     onChange={(value) =>
-                      setSelection("overlapThreshold", value)
+                      setSelection("warningThreshold", value)
                     }
+                    value={configuration.selection.warningThreshold}
+                  />
+                  <CompactNumber
+                    label="Hard ceiling"
+                    min={1}
+                    onChange={(value) => setSelection("hardCeiling", value)}
+                    value={configuration.selection.hardCeiling}
+                  />
+                  <CompactNumber
+                    label="Minimum duration (ms)"
+                    min={1_000}
+                    onChange={(value) => setSelection("minDurationMs", value)}
+                    step={1_000}
+                    value={configuration.selection.minDurationMs}
+                  />
+                  <CompactNumber
+                    label="Maximum duration (ms)"
+                    min={1_001}
+                    onChange={(value) => setSelection("maxDurationMs", value)}
+                    step={1}
+                    value={configuration.selection.maxDurationMs}
                   />
                 </div>
-              </details>
-            </SettingsCard>
+                <details className="border-t border-[#2b303b] px-[22px] py-4 text-sm">
+                  <summary className="cursor-pointer font-bold text-[#c4cad5]">
+                    Advanced analysis settings
+                  </summary>
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <MiniNumber
+                      label="Chunk words"
+                      value={configuration.selection.chunkSizeWords}
+                      onChange={(value) =>
+                        setSelection("chunkSizeWords", value)
+                      }
+                    />
+                    <MiniNumber
+                      label="Overlap words"
+                      value={configuration.selection.chunkOverlapWords}
+                      onChange={(value) =>
+                        setSelection("chunkOverlapWords", value)
+                      }
+                    />
+                    <MiniNumber
+                      label="Silence gap (ms)"
+                      value={configuration.selection.silenceGapMs}
+                      onChange={(value) => setSelection("silenceGapMs", value)}
+                    />
+                    <MiniNumber
+                      label="Boundary words"
+                      value={configuration.selection.boundaryWindowWords}
+                      onChange={(value) =>
+                        setSelection("boundaryWindowWords", value)
+                      }
+                    />
+                    <MiniNumber
+                      label="Overlap threshold"
+                      value={configuration.selection.overlapThreshold}
+                      step={0.01}
+                      onChange={(value) =>
+                        setSelection("overlapThreshold", value)
+                      }
+                    />
+                  </div>
+                </details>
+              </SettingsCard>
+            </fieldset>
           </div>
 
           <aside className="flex flex-col gap-[18px]">
@@ -324,7 +366,14 @@ export function SettingsForm({
               id="preview-and-captions"
             >
               <SectionLabel>Preview & captions</SectionLabel>
-              <RowLite label="Canvas" value="1080 × 1920" />
+              <RowLite
+                label="Canvas"
+                value={
+                  onGenerate && sampleQuality === "preview"
+                    ? "360 × 640"
+                    : "1080 × 1920"
+                }
+              />
               <RowLite
                 label="Caption preset"
                 value={configuration.rendering.captionPreset}
@@ -385,8 +434,9 @@ export function SettingsForm({
                   ))}
                 </div>
                 <p className="mt-2 text-xs text-[#9aa1ae]">
-                  Save Settings before starting a new run. Existing previews
-                  keep their framing.
+                  {onGenerate
+                    ? "Applies to this sample only."
+                    : "Save Settings before starting a new run. Existing previews keep their framing."}
                 </p>
               </fieldset>
               {configuration.rendering.framingMode === "center_crop" && (
@@ -427,14 +477,17 @@ export function SettingsForm({
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
                     Lower zoom shows more of the scene. 75% is the moderate
-                    preset. Save before starting a new run.
+                    preset.{" "}
+                    {onGenerate
+                      ? "Applied when you generate a sample."
+                      : "Save before starting a new run."}
                   </p>
                 </div>
               )}
               <p className="mt-4 text-xs leading-relaxed text-[#9aa1ae]">
-                New runs use English subtitles and keep the selected source
-                audio. Other languages are translated for captions; voices are
-                not dubbed.
+                {onGenerate ? "Samples" : "New runs"} use English subtitles and
+                keep the selected source audio. Other languages are translated
+                for captions; voices are not dubbed.
               </p>
               <fieldset className="mt-5 space-y-3 border-t border-[#303544] pt-5">
                 <legend className="text-sm font-bold text-[#f2f4f8]">
@@ -479,9 +532,9 @@ export function SettingsForm({
                   </span>
                 </label>
                 <p className="text-xs leading-relaxed text-[#9aa1ae]">
-                  Save before starting a new run. Branding is baked into each
-                  preview and preserved in the final video. Later publication
-                  title edits do not change the banner.
+                  {onGenerate
+                    ? "Branding is baked into this sample. Auto uses the selected scene title; Existing clip uses its saved title."
+                    : "Save before starting a new run. Branding is baked into each preview and preserved in the final video. Later publication title edits do not change the banner."}
                 </p>
               </fieldset>
               <div className="mt-4">
@@ -512,8 +565,7 @@ export function SettingsForm({
                   0% is off; 100% flips every scene. Each detected scene gets
                   one random choice per run, shared by overlapping clips and
                   final renders. Generated subtitles stay readable. Scene
-                  analysis runs only after you click Start for a source, reusing
-                  cached cuts.
+                  analysis runs when processing begins, reusing cached cuts.
                 </p>
               </div>
               <div className="mt-4">
@@ -545,9 +597,10 @@ export function SettingsForm({
                 />
                 <p className="mt-2 text-xs leading-relaxed text-[#9aa1ae]">
                   Applies to all source audio, including music and effects,
-                  while keeping playback speed and timing. 0 is off. Save these
-                  settings before starting a new run; existing previews stay
-                  unchanged.
+                  while keeping playback speed and timing. 0 is off.{" "}
+                  {onGenerate
+                    ? "Applies to this sample only."
+                    : "Save these settings before starting a new run; existing previews stay unchanged."}
                 </p>
               </div>
               <div className="mt-4 space-y-3">
@@ -643,9 +696,10 @@ export function SettingsForm({
                 />
                 <p className="text-xs leading-relaxed text-[#9aa1ae]">
                   0% keeps the original colors; 100% applies the full preset.
-                  Color filters and overlays can be combined. Save before
-                  starting a new run; approved final renders use the effects
-                  shown in their previews.
+                  Color filters and overlays can be combined.{" "}
+                  {onGenerate
+                    ? "Applies to this sample only."
+                    : "Save before starting a new run; approved final renders use the effects shown in their previews."}
                 </p>
               </div>
               <label className="mt-4 block text-xs text-[#9aa1ae]">
@@ -656,6 +710,7 @@ export function SettingsForm({
                   min={0}
                   max={3}
                   step={0.1}
+                  disabled={existingClip}
                   value={configuration.rendering.trailingFootageMs / 1_000}
                   onChange={(event) =>
                     setRendering(
@@ -666,7 +721,12 @@ export function SettingsForm({
                 />
                 <span className="mt-2 block">
                   Adds up to this much footage after dialogue, stopping at the
-                  next speech or scene cut. New runs only.
+                  next speech or scene cut.{" "}
+                  {existingClip
+                    ? "Existing clips keep their original ending."
+                    : onGenerate
+                      ? "Used by Auto when selecting scenes."
+                      : "New runs only."}
                 </span>
               </label>
               <div className="mt-4 grid grid-cols-2 gap-3">
@@ -685,33 +745,61 @@ export function SettingsForm({
                 />
               </div>
             </div>
-            <div
-              className="rounded-[7px] border border-[#2b303b] p-5"
-              id="publishing"
-            >
-              <div className="flex items-center justify-between">
-                <SectionLabel>Publishing</SectionLabel>
-                <span className="text-[11px] font-bold text-[#2bb489]">
-                  IMMEDIATE
-                </span>
+            {!onGenerate && (
+              <div
+                className="rounded-[7px] border border-[#2b303b] p-5"
+                id="publishing"
+              >
+                <div className="flex items-center justify-between">
+                  <SectionLabel>Publishing</SectionLabel>
+                  <span className="text-[11px] font-bold text-[#2bb489]">
+                    IMMEDIATE
+                  </span>
+                </div>
+                <p className="mt-4 text-sm font-bold text-white">
+                  YouTube publisher
+                </p>
               </div>
-              <p className="mt-4 text-sm font-bold text-white">
-                YouTube publisher
-              </p>
-            </div>
+            )}
             <div className="rounded-[7px] border border-[#2b303b] bg-[#0d0f14] p-5">
               <SectionLabel>Configuration</SectionLabel>
-              <RowLite label="Current revision" value={String(revision)} />
+              <RowLite
+                label={onGenerate ? "Settings mode" : "Current revision"}
+                value={onGenerate ? "Temporary" : String(revision)}
+              />
               <RowLite
                 label="Provider"
                 value={configuration.selection.provider}
               />
-              <RowLite label="Regeneration" value="Not available in MVP" />
+              {onGenerate ? (
+                <p className="mt-4 text-xs text-[#9aa1ae]">
+                  Your saved defaults stay unchanged. Samples never enter review
+                  or publication.
+                </p>
+              ) : (
+                <RowLite label="Regeneration" value="Not available in MVP" />
+              )}
             </div>
             <div className="mt-auto grid gap-2">
-              <Button disabled={mutation.isPending} size="lg" type="submit">
-                <Save className="size-4" />
-                {mutation.isPending ? "Saving…" : "Save new revision"}
+              <Button
+                disabled={mutation.isPending || busy}
+                size="lg"
+                type="submit"
+              >
+                {onGenerate ? (
+                  <FlaskConical className="size-4" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                {onGenerate
+                  ? mutation.isPending
+                    ? "Queuing…"
+                    : busy
+                      ? "Generating sample…"
+                      : "Generate one sample"
+                  : mutation.isPending
+                    ? "Saving…"
+                    : "Save new revision"}
               </Button>
               {saved ? (
                 <p className="text-center text-xs text-[#2bb489]">
