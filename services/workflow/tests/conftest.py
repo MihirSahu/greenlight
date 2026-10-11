@@ -32,7 +32,16 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def clear_cached_settings() -> Iterator[None]:
+def clear_cached_settings(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    # Runtime tests construct Settings without explicit media roots. Keep their
+    # sample queues and scratch files away from a developer's live jobs.
+    # Use a sibling of tmp_path: tests may explicitly use all of tmp_path as
+    # WORK_ROOT, and source/work roots must never contain each other.
+    roots = tmp_path_factory.mktemp("default-media")
+    for name in ("SOURCE_ROOT", "WORK_ROOT", "OUTPUT_ROOT"):
+        monkeypatch.setenv(name, str(roots / name.lower()))
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
