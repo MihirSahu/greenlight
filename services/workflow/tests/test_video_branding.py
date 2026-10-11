@@ -22,6 +22,7 @@ from greenlight_workflow.scene_metadata import SceneMetadataError, SceneMetadata
 from greenlight_workflow.selection import _render_config
 from greenlight_workflow.video_branding import (
     CHERRY_ICON,
+    WATERMARK_LAYOUT_VERSION,
     banner_font_size,
     branding_ass,
     validate_branding,
@@ -34,6 +35,7 @@ SHORT_TITLE = "The Secret of the Soul-Bound Armor"
 def branding(banner=True, watermark=True):
     return {
         "schemaVersion": 1,
+        "watermarkLayoutVersion": WATERMARK_LAYOUT_VERSION,
         "titleBannerEnabled": banner,
         "cherbiWatermarkEnabled": watermark,
         "bannerTitle": SHORT_TITLE if banner else None,
@@ -131,10 +133,14 @@ def test_title_fits_and_ass_contains_full_duration_and_outlined_watermark():
     ass = branding_ass(branding(), 45300)
     assert "0:00:45.30" in ass
     assert SHORT_TITLE in ass and "Cherbi" in ass
-    assert "pos(540,120)" in ass and "pos(928,1780)" in ass
+    assert "pos(540,120)" in ass and "pos(948,1880)" in ass
     assert r"\fs" in ass
     with pytest.raises(SourceValidationError):
         validate_branding({**branding(), "iconChecksum": "changed"})
+    # Approved previews retain the recorded layout when rendered for publication.
+    legacy = branding()
+    legacy.pop("watermarkLayoutVersion")
+    assert "pos(928,1780)" in branding_ass(legacy, 45300)
 
 
 @pytest.mark.parametrize("mode", ["center_crop", "fit_blur", "single_face_tracking"])
@@ -192,9 +198,9 @@ async def test_synthetic_branding_keeps_dimensions_duration_and_reserved_header(
         assert pixels[0, 39, 90, 0] > 150  # Red underline.
         assert pixels[0, 100, 90, 2] > 150  # Original footage remains below it.
     if watermark:
-        corner = pixels[0, 282:297, 157:173]
+        corner = pixels[0, 298:315, 160:176]
         assert corner[:, :, 0].max() > 150  # Pink icon, alpha preserved.
-        assert pixels[-1, 282:297, 157:173, 0].max() > 150  # Persists to last frame.
+        assert pixels[-1, 298:315, 160:176, 0].max() > 150  # Persists to last frame.
 
 
 async def test_native_ass_renders_title_and_watermark_text(tmp_path):
@@ -227,7 +233,7 @@ async def test_native_ass_renders_title_and_watermark_text(tmp_path):
     )
     pixels = np.frombuffer(result.stdout, dtype=np.uint8).reshape(640, 360, 3)
     assert pixels[20:65].max() > 200
-    assert pixels[550:600, 180:320].max() > 200
+    assert pixels[600:635, 180:320].max() > 200
 
 
 async def test_reviewed_branding_sidecars_are_verified_and_loaded(tmp_path):

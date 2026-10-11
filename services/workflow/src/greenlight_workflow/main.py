@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from . import __version__
 from .advisory_lock import AdvisoryLockConnectionLost
@@ -61,6 +61,7 @@ from .runtime import (
     WorkflowOperationBusy,
     WorkflowRuntime,
 )
+from .samples import SampleClipResponse, SampleRequest, SampleResponse
 from .scene_metadata import SceneMetadata, SceneMetadataError, SceneMetadataRequest
 from .youtube import (
     YouTubeConfigurationError,
@@ -121,6 +122,102 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
 
     RuntimeDependency = Annotated[WorkflowRuntime, Depends(get_runtime)]
+
+    @app.get("/v1/sources/{source_id}/sample-clips", dependencies=[Depends(require_internal_token)])
+    async def sample_clips(
+        source_id: UUID,
+        runtime: RuntimeDependency,
+        limit: int = Query(default=100, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        try:
+            await runtime.repository.get_source(source_id)
+            rows = await runtime.repository.list_sample_candidates(
+                source_id, limit=limit, offset=offset
+            )
+            return {
+                "items": [
+                    SampleClipResponse(
+                        id=row["id"],
+                        start_ms=row["start_ms"],
+                        end_ms=row["end_ms"],
+                        title=(row["publication_metadata"] or {}).get("title") or "Untitled clip",
+                        transcript_excerpt=row["transcript_excerpt"],
+                    ).model_dump(by_alias=True)
+                    for row in rows
+                ],
+                "total": rows[0]["total"] if rows else 0,
+            }
+        except SourceNotFoundError as error:
+            raise HTTPException(404, "Source not found") from error
+        except RepositoryUnavailableError as error:
+            raise HTTPException(503, str(error)) from error
+
+    @app.get("/v1/samples", dependencies=[Depends(require_internal_token)])
+    async def list_samples(runtime: RuntimeDependency) -> dict[str, Any]:
+        return {"items": [runtime.samples.public(job) for job in runtime.samples.list_jobs()[:50]]}
+
+    @app.post(
+        "/v1/samples",
+        response_model=SampleResponse,
+        status_code=202,
+        dependencies=[Depends(require_internal_token)],
+    )
+    async def create_sample(body: SampleRequest, runtime: RuntimeDependency) -> dict[str, Any]:
+        try:
+            if not configured_settings.workflow_executor_enabled:
+                raise HTTPException(409, "Enable WORKFLOW_EXECUTOR_ENABLED to generate samples")
+            effective = runtime.validate_configuration(body.configuration)
+            effective.update(
+                clipPolicyVersion=2,
+                mediaPolicyVersion=2,
+                framingPolicyVersion=3,
+                effectsPolicyVersion=2,
+                metadataPolicyVersion=1,
+                brandingPolicyVersion=1,
+                metadataModel=configured_settings.metadata_model,
+            )
+            return await runtime.samples.create(body, effective)
+        except SourceNotFoundError as error:
+            raise HTTPException(404, "Source not found") from error
+        except (ValueError, SourceValidationError, InvalidWorkflowConfigurationError) as error:
+            raise HTTPException(400, str(error)) from error
+        except (FileNotFoundError, ArtifactPathError) as error:
+            raise HTTPException(404, "Previous sample not found") from error
+        except RepositoryUnavailableError as error:
+            raise HTTPException(503, str(error)) from error
+
+    @app.get(
+        "/v1/samples/{sample_id}",
+        response_model=SampleResponse,
+        dependencies=[Depends(require_internal_token)],
+    )
+    async def get_sample(sample_id: UUID, runtime: RuntimeDependency) -> dict[str, Any]:
+        try:
+            return runtime.samples.public(runtime.samples.read(sample_id))
+        except (FileNotFoundError, ArtifactPathError) as error:
+            raise HTTPException(404, "Sample not found") from error
+
+    @app.get("/v1/samples/{sample_id}/video", dependencies=[Depends(require_internal_token)])
+    async def sample_video(sample_id: UUID, runtime: RuntimeDependency) -> FileResponse:
+        try:
+            return FileResponse(
+                await runtime.samples.video(sample_id),
+                media_type="video/mp4",
+                headers={"cache-control": "private, no-store"},
+            )
+        except (FileNotFoundError, ValueError, ArtifactPathError) as error:
+            raise HTTPException(404, "Sample video unavailable") from error
+
+    @app.delete("/v1/samples/{sample_id}", dependencies=[Depends(require_internal_token)])
+    async def delete_sample(sample_id: UUID, runtime: RuntimeDependency) -> dict[str, bool]:
+        try:
+            runtime.samples.delete(sample_id)
+            return {"deleted": True}
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except (FileNotFoundError, ArtifactPathError) as error:
+            raise HTTPException(404, "Sample not found") from error
 
     @app.get("/health/live", response_model=HealthResponse)
     async def liveness(runtime: RuntimeDependency) -> dict[str, Any]:

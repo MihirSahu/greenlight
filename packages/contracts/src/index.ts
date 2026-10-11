@@ -342,6 +342,73 @@ export type ProcessingConfiguration = z.infer<
   typeof processingConfigurationSchema
 >;
 
+export const sampleRequestSchema = z
+  .object({
+    sourceId: z.string().uuid(),
+    mode: z.enum(["existing", "auto"]),
+    candidateId: z.string().uuid().nullable().optional(),
+    goal: z.enum(["best_overall", "most_action"]).default("best_overall"),
+    quality: z.enum(["preview", "final"]).default("preview"),
+    configuration: processingConfigurationSchema,
+    excludeSampleId: z.string().uuid().nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.mode === "existing" && !value.candidateId) {
+      context.addIssue({
+        code: "custom",
+        message: "Choose an existing clip",
+        path: ["candidateId"],
+      });
+    }
+    if (value.mode === "auto" && value.candidateId) {
+      context.addIssue({
+        code: "custom",
+        message: "Auto cannot use an existing clip ID",
+        path: ["candidateId"],
+      });
+    }
+    if (value.mode === "existing" && value.excludeSampleId) {
+      context.addIssue({
+        code: "custom",
+        message: "Pick another scene is available in Auto mode",
+        path: ["excludeSampleId"],
+      });
+    }
+  });
+export type SampleRequest = z.infer<typeof sampleRequestSchema>;
+
+export const sampleSchema = z.object({
+  id: z.string().uuid(),
+  sourceId: z.string().uuid(),
+  mode: z.enum(["existing", "auto"]),
+  goal: z.enum(["best_overall", "most_action"]),
+  quality: z.enum(["preview", "final"]),
+  status: z.enum(["queued", "running", "completed", "failed"]),
+  stage: z.string(),
+  createdAt: z.string(),
+  error: z.string().nullable(),
+  title: z.string().nullable(),
+  reason: z.string().nullable(),
+  startMs: z.number().int().nonnegative().nullable(),
+  endMs: z.number().int().positive().nullable(),
+  videoAvailable: z.boolean(),
+});
+export type Sample = z.infer<typeof sampleSchema>;
+export const sampleListSchema = z.object({ items: z.array(sampleSchema) });
+export const sampleClipSchema = z.object({
+  id: z.string().uuid(),
+  startMs: z.number().int(),
+  endMs: z.number().int(),
+  title: z.string(),
+  transcriptExcerpt: z.string(),
+});
+export type SampleClip = z.infer<typeof sampleClipSchema>;
+export const sampleClipListSchema = z.object({
+  items: z.array(sampleClipSchema),
+  total: z.number().int().nonnegative(),
+});
+
 export const processingConfigurationUpdateSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
   configuration: processingConfigurationSchema,

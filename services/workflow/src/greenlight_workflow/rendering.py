@@ -41,6 +41,7 @@ from .subtitle_translation import SubtitleTranslator
 from .video_branding import (
     CHERRY_ICON,
     HEADER_HEIGHT,
+    WATERMARK_LAYOUT_VERSION,
     branding_ass,
     branding_filter,
     branding_settings,
@@ -109,6 +110,33 @@ class RenderingService:
         execution_fence: int,
     ) -> WorkflowState:
         return await self._render_next(state, execution_fence, final=True)
+
+    async def render_sample(
+        self,
+        *,
+        run_id: UUID,
+        source_id: UUID,
+        execution_fence: int,
+        candidate: Mapping[str, Any],
+        final_quality: bool,
+    ) -> None:
+        """Use the preview path with a sample repository; never register a final/upload."""
+        configuration = _render_configuration(candidate.get("render_configuration"))
+        if final_quality:
+            configuration["preview"] = dict(configuration["final"])
+        candidate = {**candidate, "render_configuration": configuration}
+        if configuration.get("brandingPolicyVersion") == 1 and configuration["titleBannerEnabled"]:
+            candidate = await self._ensure_scene_metadata(
+                run_id, source_id, execution_fence, candidate, configuration
+            )
+        await self._render_candidate(
+            run_id=run_id,
+            source_id=source_id,
+            execution_fence=execution_fence,
+            candidate=candidate,
+            source_technical_metadata=candidate.get("technical_metadata"),
+            final=False,
+        )
 
     async def _render_next(
         self,
@@ -268,6 +296,7 @@ class RenderingService:
         if not final and render_config.get("brandingPolicyVersion") == 1:
             branding = {
                 "schemaVersion": 1,
+                "watermarkLayoutVersion": WATERMARK_LAYOUT_VERSION,
                 **branding_settings(render_config),
                 "bannerTitle": None,
                 "iconChecksum": None,

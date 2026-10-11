@@ -1345,6 +1345,45 @@ class WorkflowRepository:
             )
             return await cursor.fetchone()
 
+    async def list_sample_candidates(
+        self, source_id: UUID, *, limit: int = 100, offset: int = 0
+    ) -> list[WorkflowRunRecord]:
+        """Read candidates without requiring an active production execution fence."""
+        async with self._connection() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT cc.id, cc.start_ms, cc.end_ms, cc.transcript_excerpt,
+                       cc.publication_metadata, COUNT(*) OVER ()::integer AS total
+                  FROM clip_candidates cc
+                  JOIN transcripts t ON t.id = cc.transcript_id
+                 WHERE cc.source_id = %s
+                 ORDER BY cc.created_at DESC, cc.ordinal, cc.id
+                 LIMIT %s OFFSET %s
+                """,
+                (source_id, limit, offset),
+            )
+            return list(await cursor.fetchall())
+
+    async def get_sample_candidate(
+        self, source_id: UUID, candidate_id: UUID
+    ) -> WorkflowRunRecord | None:
+        async with self._connection() as connection:
+            cursor = await connection.execute(
+                """
+                SELECT cc.*, s.original_path, s.content_hash, s.file_size_bytes,
+                       s.technical_metadata, t.artifact_path AS transcript_artifact_path,
+                       t.checksum AS transcript_checksum,
+                       wr.effective_configuration AS configuration
+                  FROM clip_candidates cc
+                  JOIN sources s ON s.id = cc.source_id
+                  JOIN transcripts t ON t.id = cc.transcript_id
+                  JOIN workflow_runs wr ON wr.id = cc.workflow_run_id
+                 WHERE cc.source_id = %s AND cc.id = %s
+                """,
+                (source_id, candidate_id),
+            )
+            return await cursor.fetchone()
+
     async def count_render_candidates(
         self,
         run_id: UUID,

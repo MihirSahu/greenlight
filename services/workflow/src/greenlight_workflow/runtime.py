@@ -29,6 +29,7 @@ from .repository import (
     WorkflowRunRecord,
 )
 from .retention import ArtifactCleanupSummary, ArtifactRetentionService
+from .samples import SampleService
 from .scene_effects import validate_effect_settings, validate_visual_settings
 from .scene_metadata import SceneMetadataService
 from .selection import AnalysisRetryableError, AnalysisService
@@ -68,6 +69,7 @@ class WorkflowRuntime:
         self.retention = ArtifactRetentionService(settings, self.repository)
         self.source_reset = SourceResetService(settings, self.repository)
         self.scanner = SourceScanner(settings, self.repository)
+        self.samples = SampleService(settings, self.repository)
         self.registry = GraphRegistry()
         self.checkpoints = CheckpointManager(
             settings.database_url,
@@ -457,6 +459,24 @@ class WorkflowRuntime:
             self.global_paused = await self.repository.is_global_paused(lock_connection)
             if self.global_paused:
                 return False
+            sample = self.samples.next_job()
+            if sample is not None:
+                await self.repository.claim_operation(
+                    "sample_render", execution_fence, lock_connection
+                )
+                try:
+                    await self.lock.run_guarded(
+                        self.samples.run(sample, execution_fence, self.repository.is_global_paused)
+                    )
+                except AdvisoryLockConnectionLost:
+                    raise
+                except BaseException:
+                    await self.lock.ensure_held()
+                    await self.repository.clear_operation(execution_fence, lock_connection)
+                    raise
+                await self.lock.ensure_held()
+                await self.repository.clear_operation(execution_fence, lock_connection)
+                return True
             if not await self._refresh_checkpoint_storage():
                 return False
 

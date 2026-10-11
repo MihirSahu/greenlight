@@ -11,6 +11,7 @@ from .ingestion import SourceValidationError
 from .scene_metadata import BannerTitle
 
 BRANDING_SCHEMA_VERSION = 1
+WATERMARK_LAYOUT_VERSION = 2
 HEADER_HEIGHT = 240  # Coordinates use the same 1080 x 1920 canvas as subtitles.
 CHERRY_ICON = Path(__file__).parent / "assets" / "cherbi-cherries.png"
 
@@ -29,6 +30,9 @@ def validate_branding(value: Mapping[str, Any]) -> dict[str, Any]:
     try:
         if value["schemaVersion"] != BRANDING_SCHEMA_VERSION:
             raise ValueError("Unsupported branding version")
+        layout_version = value.get("watermarkLayoutVersion", 1)
+        if type(layout_version) is not int or layout_version not in {1, WATERMARK_LAYOUT_VERSION}:
+            raise ValueError("Unsupported watermark layout")
         flags = branding_settings(value)
         if not set(flags).issubset(value):
             raise ValueError("Missing branding toggles")
@@ -83,9 +87,10 @@ def branding_ass(branding: Mapping[str, Any], duration_ms: int) -> str:
             rf"{{\an5\pos(540,120)\fs{banner_font_size(title)}}}{title}"
         )
     if branding["cherbiWatermarkEnabled"]:
+        x, y = (948, 1880) if branding.get("watermarkLayoutVersion", 1) == 2 else (928, 1780)
         events.append(
             f"Dialogue: 1,0:00:00.00,{end_time},Cherbi,,0,0,0,,"
-            r"{\an3\pos(928,1780)}Cherbi"
+            rf"{{\an3\pos({x},{y})}}Cherbi"
         )
     return header + "\n".join(events) + "\n"
 
@@ -118,10 +123,11 @@ def branding_filter(
         if icon_path is None:
             raise SourceValidationError("The reviewed Cherbi icon is missing")
         size = max(2, round(width * 96 / 1080 / 2) * 2)
+        x, y = (960, 1790) if branding.get("watermarkLayoutVersion", 1) == 2 else (940, 1690)
         base += (
             f"[cherbi_base];movie=filename='{filter_path(icon_path)}':dec_threads=1,"
             f"loop=loop=-1:size=1:start=0,setpts=N/(25*TB),scale={size}:{size}[cherbi_icon];"
-            f"[cherbi_base][cherbi_icon]overlay=x={round(width * 940 / 1080)}:"
-            f"y={round(height * 1690 / 1920)}:shortest=1:format=auto"
+            f"[cherbi_base][cherbi_icon]overlay=x={round(width * x / 1080)}:"
+            f"y={round(height * y / 1920)}:shortest=1:format=auto"
         )
     return base

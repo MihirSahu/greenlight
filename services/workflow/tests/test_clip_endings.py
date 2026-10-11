@@ -173,7 +173,17 @@ def test_trailing_footage_caps(next_word, cuts, media_end, maximum, expected) ->
     )
 
 
-@pytest.mark.parametrize("completion", ["complete", "unavailable", "duration_limit"])
+@pytest.mark.parametrize(
+    "completion",
+    [
+        "complete",
+        "unavailable",
+        "duration_limit",
+        "invalid_sample",
+        "invalid_production",
+        "rate_limit",
+    ],
+)
 async def test_corrected_dialogue_and_video_interval_before_persistence(
     tmp_path, monkeypatch, completion
 ) -> None:
@@ -205,12 +215,21 @@ async def test_corrected_dialogue_and_video_interval_before_persistence(
         },
     }
     repository = AsyncMock()
-    service = AnalysisService(settings, repository, client=cast(Any, object()))
+    service = AnalysisService(
+        settings,
+        repository,
+        client=cast(Any, object()),
+        reject_invalid_endpoints=completion in {"invalid_sample", "rate_limit"},
+    )
     contexts = []
 
     def respond(request):
         context = json.loads(json.loads(request.content)["input"][1]["content"])
         contexts.append(context)
+        if completion == "rate_limit":
+            return httpx.Response(429, headers={"retry-after": "30"})
+        if completion.startswith("invalid_"):
+            return response(answer(raw_end))  # The last word does not match the index.
         if completion != "complete":
             return response(answer(None))
         return response(answer(raw_end + 1))
@@ -274,6 +293,11 @@ async def test_corrected_dialogue_and_video_interval_before_persistence(
         analysis_configuration_hash="test-config",
         transcript_chunk_count=1,
     )
+    if completion in {"invalid_production", "rate_limit"}:
+        with pytest.raises(WorkflowDeferredError):
+            await service.finalize_candidates(cast(Any, state), 1)
+        repository.persist_candidates.assert_not_called()
+        return
     await service.finalize_candidates(cast(Any, state), 1)
     candidates = repository.persist_candidates.call_args.kwargs["candidates"]
     manifests = [
@@ -283,7 +307,7 @@ async def test_corrected_dialogue_and_video_interval_before_persistence(
     ]
     saved = json.loads(store.resolve(manifests[0]["artifact_path"]).read_text())
     decisions = saved["validationDecisions"]
-    assert len(contexts) == 1  # Identical proposals share the validated response.
+    assert len(contexts) == (2 if completion == "invalid_sample" else 1)
     assert saved["candidates"] == [
         {
             **item,

@@ -24,6 +24,10 @@ MAX_FOLLOWING_WORDS = 40
 MAX_EXTENSION_MS = 10_000
 
 
+class EndpointDecisionInvalidError(WorkflowDeferredError):
+    """The provider responded, but its clip boundary could not be validated."""
+
+
 @dataclass(frozen=True)
 class EndpointDecision:
     end_word_index: int | None
@@ -229,8 +233,10 @@ class EndpointReviewer:
                     if part.get("type") == "output_text":
                         return validate_endpoint(json.loads(part["text"]), context)
             raise ValueError("Endpoint review returned no text")
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as error:
-            raise WorkflowDeferredError(
+        except httpx.HTTPError as error:
+            raise WorkflowDeferredError("Endpoint review temporarily unavailable", 5) from error
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            raise EndpointDecisionInvalidError(
                 "Endpoint review returned no valid decision; retry", 5
             ) from error
 

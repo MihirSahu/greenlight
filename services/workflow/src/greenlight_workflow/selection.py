@@ -21,6 +21,7 @@ from .artifact_store import (
 )
 from .clip_endings import (
     ENDPOINT_PROMPT_VERSION,
+    EndpointDecisionInvalidError,
     EndpointReviewer,
     endpoint_context,
     trailing_end_ms,
@@ -195,9 +196,12 @@ class AnalysisService:
         settings: Settings,
         repository: WorkflowRepository,
         client: SelectionClient | None = None,
+        *,
+        reject_invalid_endpoints: bool = False,
     ) -> None:
         self._settings = settings
         self._repository = repository
+        self._reject_invalid_endpoints = reject_invalid_endpoints
         self._store = ArtifactStore(settings.work_root)
         self._endpoint_reviewer = EndpointReviewer(
             settings.openai_api_key.get_secret_value(), self._store
@@ -525,11 +529,19 @@ class AnalysisService:
                     "Selected dialogue exceeds media coverage or maximum duration"
                 )
                 continue
-            review = await self._endpoint_reviewer.review(
-                model=config.model,
-                transcript_checksum=str(inputs["checksum"]),
-                context=endpoint_context(words, start, raw_end, latest_end_ms=latest_end),
-            )
+            try:
+                review = await self._endpoint_reviewer.review(
+                    model=config.model,
+                    transcript_checksum=str(inputs["checksum"]),
+                    context=endpoint_context(words, start, raw_end, latest_end_ms=latest_end),
+                )
+            except EndpointDecisionInvalidError:
+                if not self._reject_invalid_endpoints:
+                    raise
+                # A sample only needs one usable clip. Reject this proposal;
+                # never treat an unvalidated endpoint as an accepted boundary.
+                proposal["endpointRejection"] = "The clip ending could not be validated"
+                continue
             await self._repository.persist_processing_artifact(
                 run_id=run_id,
                 source_id=source_id,
