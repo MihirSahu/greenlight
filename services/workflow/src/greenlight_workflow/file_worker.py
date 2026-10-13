@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 
 
@@ -15,11 +17,18 @@ def sha256_file(path: Path) -> str:
 
 
 def discover_media_files(source_root: Path, extensions: frozenset[str]) -> list[str]:
+    def fail(error: OSError) -> None:
+        raise error
+
+    # Path.rglob suppresses directory enumeration errors. Reconciliation requires
+    # a complete walk so unreadable directories must fail the scan instead.
     return sorted(
         (
-            path.relative_to(source_root).as_posix()
-            for path in source_root.rglob("*")
-            if path.is_file() and path.suffix.casefold() in extensions
+            (Path(directory) / name).relative_to(source_root).as_posix()
+            for directory, _, files in os.walk(source_root, onerror=fail)
+            for name in files
+            if Path(name).suffix.casefold() in extensions
+            and stat.S_ISREG((Path(directory) / name).stat().st_mode)
         ),
         key=str.casefold,
     )

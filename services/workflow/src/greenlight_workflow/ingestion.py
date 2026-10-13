@@ -58,6 +58,7 @@ class ScanSummary:
     existing: int
     skipped: int
     errors: tuple[str, ...]
+    removed: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -66,6 +67,7 @@ class ScanSummary:
             "existing": self.existing,
             "skipped": self.skipped,
             "errors": list(self.errors),
+            "removed": self.removed,
         }
 
 
@@ -91,6 +93,7 @@ class SourceScanner:
         existing = 0
         skipped = 0
         errors: list[str] = []
+        discovered_hashes: set[str] = set()
         for path in paths:
             relative_display = path.relative_to(self._source_root).as_posix()
             try:
@@ -114,6 +117,7 @@ class SourceScanner:
                     file_size_bytes=stat.st_size,
                     modified_at=datetime.fromtimestamp(final_stat.st_mtime, tz=UTC),
                 )
+                discovered_hashes.add(content_hash)
                 if was_registered:
                     registered += 1
                 else:
@@ -123,12 +127,18 @@ class SourceScanner:
             except (OSError, RuntimeError) as error:
                 skipped += 1
                 errors.append(f"{relative_display}: {error}")
+        # Never hide sources on an incomplete scan: unreadable/changing files may
+        # still belong to the catalog. A later successful scan can reconcile them.
+        removed = 0
+        if not errors:
+            removed = await self._repository.reconcile_source_files(sorted(discovered_hashes))
         return ScanSummary(
             scanned=len(paths),
             registered=registered,
             existing=existing,
             skipped=skipped,
             errors=tuple(errors),
+            removed=removed,
         )
 
 

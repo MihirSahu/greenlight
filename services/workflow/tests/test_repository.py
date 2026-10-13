@@ -446,6 +446,8 @@ async def test_collection_queries_apply_offsets_and_return_total_counts() -> Non
     assert "LIMIT %s OFFSET %s" in connection.calls[0][0]
     assert connection.calls[2][1] == (None, None, 25, 200)
     assert "LIMIT %s OFFSET %s" in connection.calls[2][0]
+    assert "WHERE s.file_available" in connection.calls[2][0]
+    assert "WHERE file_available" in connection.calls[3][0]
 
 
 @pytest.mark.asyncio
@@ -665,6 +667,62 @@ async def test_create_run_rejects_a_second_active_run_for_the_source() -> None:
         await repository.create_run(source_id, "3.0.0", 1, {})
 
     assert len(connection.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_create_run_rejects_missing_source_file_without_mutating_history() -> None:
+    repository = WorkflowRepository("postgresql://unused")
+    connection = ScriptedConnection([{"id": uuid4(), "file_available": False}])
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield connection
+
+    repository._connection = fake_connection
+    with pytest.raises(InvalidWorkflowTransitionError, match="source file is missing"):
+        await repository.create_run(uuid4(), "3.0.0", 1, {})
+    assert len(connection.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hashes", [[], ["a" * 64]])
+async def test_scan_reconciliation_only_hides_absent_sources(hashes) -> None:
+    repository = WorkflowRepository("postgresql://unused")
+    connection = ScriptedConnection([{"id": uuid4()}])
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield connection
+
+    repository._connection = fake_connection
+    assert await repository.reconcile_source_files(hashes) == 1
+    assert connection.transaction_entries == 1
+    query, params = connection.calls[0]
+    assert "UPDATE sources SET file_available = false" in query
+    assert "WHERE file_available AND NOT (content_hash = ANY" in query
+    assert params == (hashes,)
+
+
+@pytest.mark.asyncio
+async def test_rediscovery_restores_existing_source_without_replacing_history() -> None:
+    repository = WorkflowRepository("postgresql://unused")
+    connection = ScriptedConnection([None, None])
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield connection
+
+    repository._connection = fake_connection
+    assert not await repository.register_discovered_source(
+        content_hash="a" * 64,
+        original_path="restored.mp4",
+        file_size_bytes=123,
+        modified_at=datetime.now(UTC),
+    )
+    query, params = connection.calls[1]
+    assert "file_available = true" in query
+    assert "WHERE content_hash = %s" in query
+    assert params[0] == "restored.mp4"
 
 
 @pytest.mark.asyncio

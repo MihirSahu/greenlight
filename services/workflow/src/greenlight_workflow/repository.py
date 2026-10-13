@@ -181,6 +181,11 @@ class WorkflowRepository:
                            SELECT 1 FROM information_schema.columns
                             WHERE table_schema = 'public' AND table_name = 'youtube_uploads'
                               AND column_name = 'availability_check_token'
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'sources'
+                              AND column_name = 'file_available'
                        ) AS healthy
                     """
                 )
@@ -319,7 +324,8 @@ class WorkflowRepository:
                        ) AS active_run_status
                   FROM sources s
                   LEFT JOIN workflow_runs wr ON wr.source_id = s.id
-                 WHERE (%s::source_status IS NULL OR s.status = %s::source_status)
+                 WHERE s.file_available
+                   AND (%s::source_status IS NULL OR s.status = %s::source_status)
                  GROUP BY s.id
                  ORDER BY s.created_at DESC, s.id DESC
                  LIMIT %s OFFSET %s
@@ -334,7 +340,8 @@ class WorkflowRepository:
                 """
                 SELECT COUNT(*)::integer AS count
                   FROM sources
-                 WHERE (%s::source_status IS NULL OR status = %s::source_status)
+                 WHERE file_available
+                   AND (%s::source_status IS NULL OR status = %s::source_status)
                 """,
                 (source_status, source_status),
             )
@@ -587,12 +594,26 @@ class WorkflowRepository:
                     """
                     UPDATE sources
                        SET original_path = %s, file_size_bytes = %s, modified_at = %s,
-                           updated_at = now()
+                           file_available = true, updated_at = now()
                      WHERE content_hash = %s
                     """,
                     (original_path, file_size_bytes, modified_at, content_hash),
                 )
                 return False
+
+    async def reconcile_source_files(self, content_hashes: Sequence[str]) -> int:
+        """Hide absent source files without deleting dependent workflow history."""
+        async with self._connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    """
+                    UPDATE sources SET file_available = false, updated_at = now()
+                     WHERE file_available AND NOT (content_hash = ANY(%s::varchar[]))
+                    RETURNING id
+                    """,
+                    (list(content_hashes),),
+                )
+                return len(await cursor.fetchall())
 
     async def get_ingestion_inputs(
         self,
@@ -1472,11 +1493,16 @@ class WorkflowRepository:
         async with self._connection() as connection:
             async with connection.transaction():
                 source_cursor = await connection.execute(
-                    "SELECT id FROM sources WHERE id = %s FOR UPDATE",
+                    "SELECT id, file_available FROM sources WHERE id = %s FOR UPDATE",
                     (source_id,),
                 )
-                if await source_cursor.fetchone() is None:
+                source = await source_cursor.fetchone()
+                if source is None:
                     raise SourceNotFoundError(str(source_id))
+                if not source.get("file_available", True):
+                    raise InvalidWorkflowTransitionError(
+                        "The source file is missing. Restore it and scan the source folder again."
+                    )
 
                 active_cursor = await connection.execute(
                     """

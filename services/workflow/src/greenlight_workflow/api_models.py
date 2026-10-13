@@ -181,6 +181,7 @@ class SourceScanResponse(APIModel):
     existing: int
     skipped: int
     errors: list[str]
+    removed: int = 0
 
 
 class YouTubeConnectionResponse(APIModel):

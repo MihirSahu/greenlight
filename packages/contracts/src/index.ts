@@ -126,6 +126,7 @@ export const sourceScanResponseSchema = z.object({
   existing: z.number().int().nonnegative(),
   skipped: z.number().int().nonnegative(),
   errors: z.array(z.string()),
+  removed: z.number().int().nonnegative().default(0),
 });
 
 export type SourceScanResponse = z.infer<typeof sourceScanResponseSchema>;

@@ -33,10 +33,23 @@ from greenlight_workflow.repository import RepositoryUnavailableError
 class ScanRepository:
     def __init__(self) -> None:
         self.registrations: list[dict[str, object]] = []
+        self.available: set[str] = set()
+        self.sources: set[str] = set()
+        self.reconciliations: list[list[str]] = []
 
     async def register_discovered_source(self, **values: object) -> bool:
         self.registrations.append(values)
-        return True
+        content_hash = str(values["content_hash"])
+        new = content_hash not in self.sources
+        self.sources.add(content_hash)
+        self.available.add(content_hash)
+        return new
+
+    async def reconcile_source_files(self, content_hashes: list[str]) -> int:
+        self.reconciliations.append(content_hashes)
+        removed = len(self.available - set(content_hashes))
+        self.available.intersection_update(content_hashes)
+        return removed
 
 
 class UnavailableScanRepository(ScanRepository):
@@ -67,6 +80,88 @@ async def test_scanner_registers_supported_owned_media_by_content_hash(tmp_path:
     assert result.registered == 1
     assert repository.registrations[0]["original_path"] == "talk.MP4"
     assert repository.registrations[0]["content_hash"] == hashlib.sha256(b"owned-media").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_rescan_hides_deleted_files_and_restores_same_source_identity(tmp_path: Path) -> None:
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    media = source_root / "talk.mp4"
+    media.write_bytes(b"owned-media")
+    repository = ScanRepository()
+    scanner = SourceScanner(Settings(source_root=source_root), cast(Any, repository))
+    content_hash = hashlib.sha256(b"owned-media").hexdigest()
+
+    assert (await scanner.scan()).registered == 1
+    media.unlink()
+    assert (await scanner.scan()).removed == 1
+    assert repository.available == set()
+    assert repository.sources == {content_hash}  # History survives reconciliation.
+    assert (await scanner.scan()).removed == 0
+
+    media.write_bytes(b"owned-media")
+    restored = await scanner.scan()
+    assert restored.registered == 0
+    assert restored.existing == 1
+    assert repository.available == {content_hash}
+
+
+@pytest.mark.asyncio
+async def test_scan_detects_replaced_content_and_preserves_renamed_identity(tmp_path: Path) -> None:
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    media = source_root / "talk.mp4"
+    media.write_bytes(b"original")
+    repository = ScanRepository()
+    scanner = SourceScanner(Settings(source_root=source_root), cast(Any, repository))
+    await scanner.scan()
+    media = media.rename(source_root / "renamed.mp4")
+    renamed = await scanner.scan()
+    assert renamed.existing == 1
+    assert renamed.removed == 0
+    assert repository.registrations[-1]["original_path"] == "renamed.mp4"
+
+    media.write_bytes(b"replacement")
+    replaced = await scanner.scan()
+    assert replaced.registered == 1
+    assert replaced.removed == 1
+    assert repository.available == {hashlib.sha256(b"replacement").hexdigest()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["hash", "discovery", "missing_root", "empty_file"])
+async def test_incomplete_scan_never_hides_registered_sources(tmp_path, monkeypatch, failure):
+    source_root = tmp_path / "sources"
+    source_root.mkdir()
+    media = source_root / "talk.mp4"
+    media.write_bytes(b"owned-media")
+    repository = ScanRepository()
+    scanner = SourceScanner(Settings(source_root=source_root), cast(Any, repository))
+    await scanner.scan()
+    repository.reconciliations.clear()
+
+    async def fail(*_args):
+        raise OSError("unreadable file or directory")
+
+    if failure == "hash":
+        monkeypatch.setattr(ingestion_module, "sha256_file", fail)
+    elif failure == "discovery":
+        monkeypatch.setattr(ingestion_module, "discover_media_files", fail)
+    elif failure == "missing_root":
+        media.unlink()
+        source_root.rmdir()
+    else:
+        media.write_bytes(b"")
+
+    if failure in ("discovery", "missing_root"):
+        with pytest.raises((OSError, SourceValidationError)):
+            await scanner.scan()
+    else:
+        result = await scanner.scan()
+        assert result.errors
+        assert result.removed == 0
+    assert repository.reconciliations == []
+    assert repository.available == {hashlib.sha256(b"owned-media").hexdigest()}
 
 
 @pytest.mark.asyncio

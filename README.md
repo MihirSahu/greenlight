@@ -236,6 +236,12 @@ curl --fail --show-error http://127.0.0.1:3000/api/health
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000), select **Sources**, choose **Scan source folder**, then start the registered source. Inspect its transcript, proposed clips, captions, and previews in **Reviews**. For a first trial without YouTube, reject each candidate or use **Reject remaining**. **Approve & publish** authorizes final rendering and an attempt to make the video public; use a dedicated test channel for that step. Starting either service does not register sources or create workflow runs. Accepted work is persisted in `workflow_runs` and dispatched FIFO with global concurrency one; there is no message broker or jobs table.
 
+Scanning also reconciles the folder: sources whose video files have been removed
+are hidden from Sources and the sample picker after a successful scan. Their clip,
+workflow, publication, and analytics history is retained. Restore a file and scan
+again to make its source available. If a scan cannot read the entire folder or a
+video, missing sources are not hidden; resolve the scan errors and retry.
+
 The web UI provides these operator surfaces:
 
 - **Dashboard** scans owned media, starts new workflow runs with the latest immutable configuration revision, shows workflow progress and failures, and links review-ready runs to their review gate.

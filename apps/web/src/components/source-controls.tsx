@@ -117,7 +117,7 @@ export function ScanSourcesButton({
       {mutation.data ? (
         <p className="text-right text-xs text-[#9aa1ae]">
           {mutation.data.registered} new · {mutation.data.existing} existing ·{" "}
-          {mutation.data.skipped} skipped
+          {mutation.data.skipped} skipped · {mutation.data.removed} removed
         </p>
       ) : null}
       {mutation.error ? (
