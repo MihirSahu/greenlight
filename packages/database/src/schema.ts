@@ -76,6 +76,7 @@ export const sources = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     contentHash: varchar("content_hash", { length: 64 }).notNull(),
     originalPath: text("original_path").notNull(),
+    fileAvailable: boolean("file_available").notNull().default(true),
     fileSizeBytes: bigint("file_size_bytes", { mode: "bigint" }).notNull(),
     modifiedAt: timestamp("modified_at", { withTimezone: true }).notNull(),
     technicalMetadata: jsonb("technical_metadata")

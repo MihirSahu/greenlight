@@ -1,0 +1,1 @@
+ALTER TABLE "sources" ADD COLUMN "file_available" boolean DEFAULT true NOT NULL;
