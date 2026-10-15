@@ -43,6 +43,14 @@ export function PublicationSkipButton({ uploadId }: { uploadId: string }) {
       >
         {mutation.isPending ? "Skipping…" : "Skip clip"}
       </Button>
+      {mutation.isSuccess ? (
+        <span
+          role="status"
+          className="max-w-56 text-right text-xs text-[#9aa1ae]"
+        >
+          Clip skipped. The publisher will continue with the next clip.
+        </span>
+      ) : null}
       {mutation.error ? (
         <span className="max-w-56 text-right text-xs text-[#f05b70]">
           {mutation.error.message}

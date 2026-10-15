@@ -23,7 +23,10 @@ export function PublicationRetryButton({ runId }: { runId: string }) {
       }
     },
     onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["workflows"] });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["workflows"] }),
+        client.invalidateQueries({ queryKey: ["publications"] }),
+      ]);
       router.refresh();
     },
   });
@@ -36,6 +39,14 @@ export function PublicationRetryButton({ runId }: { runId: string }) {
       >
         {mutation.isPending ? "Retrying…" : "Retry"}
       </Button>
+      {mutation.isSuccess ? (
+        <span
+          role="status"
+          className="max-w-56 text-right text-xs text-[#9aa1ae]"
+        >
+          Retry requested. Waiting for the publisher.
+        </span>
+      ) : null}
       {mutation.error ? (
         <span className="max-w-56 text-right text-xs text-[#f05b70]">
           {mutation.error.message}

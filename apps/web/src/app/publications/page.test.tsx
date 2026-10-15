@@ -30,10 +30,10 @@ vi.mock("@/components/publication-availability", () => ({
   PublicationAutoRefresh: () => null,
 }));
 vi.mock("@/components/publication-retry-button", () => ({
-  PublicationRetryButton: () => null,
+  PublicationRetryButton: () => React.createElement("button", null, "Retry"),
 }));
 vi.mock("@/components/publication-skip-button", () => ({
-  PublicationSkipButton: () => null,
+  PublicationSkipButton: () => React.createElement("button", null, "Skip clip"),
 }));
 
 import PublicationsPage from "./page";
@@ -74,6 +74,44 @@ it.each([
       expect(html).toContain("https://www.youtube.com/watch?v=published-video");
     } else if (!hasReviewLink) {
       expect(html).toContain("Local clips deleted");
+    }
+  },
+);
+
+it.each(["runnable", "running", "retryable", "user_action_required"])(
+  "shows pending progress or restored controls as the retry changes state (%s)",
+  async (runStatus) => {
+    mocks.chain.orderBy.mockResolvedValue([
+      {
+        id: "upload-1",
+        runId: "run-1",
+        sourcePath: "video.mp4",
+        hook: "Clip",
+        metadata: { title: "Clip" },
+        viewingAvailability: {},
+        status: "user_action_required",
+        runStatus,
+        currentNode: "publisher",
+        requiredAction: runStatus === "user_action_required" ? "retry" : null,
+        error: "invalid_grant",
+        youtubeVideoId: null,
+        updatedAt: new Date("2026-10-15T17:00:00Z"),
+        publishedAt: null,
+      },
+    ]);
+    const html = renderToStaticMarkup(
+      await PublicationsPage({ searchParams: Promise.resolve({}) }),
+    );
+    if (runStatus === "user_action_required") {
+      expect(html).toContain("invalid_grant");
+      expect(html).toContain(">Retry</button>");
+      expect(html).toContain(">Skip clip</button>");
+      expect(html).not.toContain("Retry queued");
+    } else {
+      expect(html).toContain("Retry queued");
+      expect(html).not.toContain("invalid_grant");
+      expect(html).not.toContain(">Retry</button>");
+      expect(html).not.toContain(">Skip clip</button>");
     }
   },
 );

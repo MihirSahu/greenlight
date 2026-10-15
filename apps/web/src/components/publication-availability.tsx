@@ -115,13 +115,22 @@ export function PublicationAvailability({
 }
 
 // Refresh the displayed receipts, independently of the API observation schedule.
-export function PublicationAutoRefresh() {
+export function PublicationAutoRefresh({
+  active = false,
+}: {
+  active?: boolean;
+}) {
   const router = useRouter();
   useEffect(() => {
-    const timer = setInterval(() => {
+    const refresh = () => {
       if (document.visibilityState === "visible") router.refresh();
-    }, 30_000);
-    return () => clearInterval(timer);
-  }, [router]);
+    };
+    const timer = setInterval(refresh, active ? 3_000 : 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [router, active]);
   return null;
 }

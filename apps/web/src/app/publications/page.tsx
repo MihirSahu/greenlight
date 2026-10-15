@@ -39,27 +39,44 @@ export default async function PublicationsPage({
     getYouTubeConnection().catch(() => null),
   ]);
   const published = publications.filter((item) => item.status === "published");
-  const inFlight = publications.filter((item) =>
-    [
-      "ready",
-      "uploading",
-      "private_processing",
-      "ready_to_publish",
-      "publishing",
-    ].includes(item.status),
+  const activeRunStatuses = ["runnable", "running", "retryable"];
+  const resolving = new Set(
+    publications
+      .filter(
+        (item) =>
+          ["user_action_required", "failed"].includes(item.status) &&
+          activeRunStatuses.includes(item.runStatus),
+      )
+      .map((item) => item.id),
+  );
+  const inFlight = publications.filter(
+    (item) =>
+      [
+        "ready",
+        "uploading",
+        "private_processing",
+        "ready_to_publish",
+        "publishing",
+      ].includes(item.status) || resolving.has(item.id),
   );
   const restricted = publications.filter((item) =>
     ["restricted", "blocked_worldwide", "unavailable"].includes(
       item.availability?.status ?? "",
     ),
   );
-  const needsAttention = publications.filter((item) =>
-    ["retryable", "user_action_required", "failed"].includes(item.status),
+  const needsAttention = publications.filter(
+    (item) =>
+      ["retryable", "user_action_required", "failed"].includes(item.status) &&
+      !resolving.has(item.id),
   );
 
   return (
     <main className="min-h-[calc(100vh-88px)]">
-      <PublicationAutoRefresh />
+      <PublicationAutoRefresh
+        active={publications.some((item) =>
+          activeRunStatuses.includes(item.runStatus),
+        )}
+      />
       <PageHeader
         eyebrow={`${publications.length} publication records · ${inFlight.length} in progress`}
         title="Publications"
@@ -111,7 +128,12 @@ export default async function PublicationsPage({
                       availability={item.availability}
                     />
                   ) : null}
-                  {item.error ? (
+                  {resolving.has(item.id) ? (
+                    <p role="status" className="mt-2 text-xs text-[#9aa1ae]">
+                      Retry queued. Waiting for the publisher to report its
+                      result.
+                    </p>
+                  ) : item.error ? (
                     <p className="mt-2 text-xs text-[#f05b70]">{item.error}</p>
                   ) : null}
                 </div>
@@ -120,7 +142,9 @@ export default async function PublicationsPage({
                     <span className="text-[10px] text-[#777f8d]">
                       UPLOAD / PUBLICATION
                     </span>
-                    <StatusPill status={item.status} />
+                    <StatusPill
+                      status={resolving.has(item.id) ? "retrying" : item.status}
+                    />
                   </div>
                   {["user_action_required", "failed"].includes(item.status) &&
                   item.runStatus === "user_action_required" &&
