@@ -13,6 +13,9 @@ process.env.WORK_ROOT = resolveConfiguredWorkRoot(
 );
 
 const nextConfig: NextConfig = {
+  // Docker serves on 0.0.0.0; browsers reach it through these loopback hosts.
+  // Next's dev asset checks must allow each address accepted by our host proxy.
+  allowedDevOrigins: ["localhost", "127.0.0.1", "[::1]"],
   output: "standalone",
   outputFileTracingRoot: repositoryRoot,
   poweredByHeader: false,
