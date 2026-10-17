@@ -91,7 +91,7 @@ export const updateWorkflowControlSchema = z.object({
 });
 
 export const publicationActionSchema = z.object({
-  action: z.literal("skip"),
+  action: z.enum(["skip", "retry"]),
 });
 
 export const sourceSchema = z.object({

@@ -423,6 +423,29 @@ async def test_terminal_publication_can_be_skipped_through_the_internal_api() ->
 
 
 @pytest.mark.asyncio
+async def test_individual_publication_retry_does_not_resume_the_source_review() -> None:
+    from unittest.mock import AsyncMock
+
+    runtime = FakeRuntime()
+    run = await runtime.repository.skip_youtube_upload(uuid4())
+    run.update(graph_version="5.0.0", status="waiting_for_review", current_node="finalizer")
+    retry = AsyncMock(return_value=run)
+    runtime.repository.retry_youtube_upload = retry
+    app = create_app(
+        Settings(workflow_service_token=""),
+        cast(WorkflowRuntime, cast(Any, runtime)),
+    )
+    upload_id = uuid4()
+    async with app_client(app) as client:
+        response = await client.post(
+            f"/v1/publications/{upload_id}/actions", json={"action": "retry"}
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "waiting_for_review"
+    retry.assert_awaited_once_with(upload_id)
+
+
+@pytest.mark.asyncio
 async def test_internal_routes_require_token_when_configured() -> None:
     runtime = FakeRuntime()
     app = create_app(

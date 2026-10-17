@@ -562,8 +562,8 @@ def create_app(
         runtime: RuntimeDependency,
     ) -> dict[str, Any]:
         try:
-            if request_body.action != "skip":
-                raise InvalidWorkflowTransitionError("Unsupported publication action")
+            if request_body.action == "retry":
+                return serialize_run(await runtime.repository.retry_youtube_upload(upload_id))
             return serialize_run(await runtime.repository.skip_youtube_upload(upload_id))
         except InvalidWorkflowTransitionError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error

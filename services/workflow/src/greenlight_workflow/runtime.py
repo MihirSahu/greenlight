@@ -17,6 +17,7 @@ from .availability import AvailabilityService
 from .checkpoint import CheckpointManager
 from .config import Settings
 from .graph import CURRENT_GRAPH_VERSION, GraphRegistry, WorkflowContext
+from .individual_publications import process_individual_publication
 from .ingestion import IngestionService, ScanSummary, SourceScanner, SourceValidationError
 from .logging import get_logger
 from .publishing import PublishingService
@@ -475,6 +476,47 @@ class WorkflowRuntime:
                     await self.repository.clear_operation(execution_fence, lock_connection)
                     raise
                 await self.lock.ensure_held()
+                await self.repository.clear_operation(execution_fence, lock_connection)
+                return True
+            publication = await self.repository.claim_individual_publication(
+                execution_fence, lock_connection
+            )
+            if publication is not None:
+                await self.repository.claim_operation(
+                    "individual_publication", execution_fence, lock_connection
+                )
+                try:
+                    try:
+                        await self.lock.run_guarded(
+                            process_individual_publication(
+                                self.settings,
+                                publication,
+                                self.publishing.youtube,
+                                self.repository.is_global_paused,
+                                self.rendering,
+                            )
+                        )
+                    except WorkflowDeferredError as error:
+                        await self.lock.ensure_held()
+                        await self.repository.finish_individual_publication_step(
+                            publication, delay=error.retry_after_seconds
+                        )
+                    except (AdvisoryLockConnectionLost, asyncio.CancelledError):
+                        raise
+                    except Exception as error:
+                        await self.lock.ensure_held()
+                        await self.repository.finish_individual_publication_step(
+                            publication, status="user_action_required", error=str(error)
+                        )
+                    else:
+                        await self.lock.ensure_held()
+                        await self.repository.finish_individual_publication_step(publication)
+                except AdvisoryLockConnectionLost:
+                    raise
+                except BaseException:
+                    await self.lock.ensure_held()
+                    await self.repository.clear_operation(execution_fence, lock_connection)
+                    raise
                 await self.repository.clear_operation(execution_fence, lock_connection)
                 return True
             if not await self._refresh_checkpoint_storage():

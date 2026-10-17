@@ -550,6 +550,9 @@ async def test_global_pause_cancels_active_invocation_without_pausing_the_run() 
 
 
 class ReconciliationRepository:
+    async def claim_individual_publication(self, execution_fence, connection):
+        return None
+
     def __init__(
         self,
         *,
@@ -1116,3 +1119,51 @@ def test_snapshot_progress_records_suspended_node_and_checkpoint() -> None:
         "finalizer",
         "checkpoint-123",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "deferred", "attention", "lock_loss"])
+async def test_individual_publications_are_fenced_without_claiming_source_run(monkeypatch, outcome):
+    class ClipRepository(ReconciliationRepository):
+        def __init__(self):
+            super().__init__()
+            self.finished = []
+
+        async def claim_individual_publication(self, fence, connection):
+            return {"id": uuid4(), "execution_fence": fence}
+
+        async def finish_individual_publication_step(self, upload, **kwargs):
+            self.finished.append(kwargs)
+
+    async def process(*args):
+        assert args[1]["execution_fence"] == 1
+        assert repository.active_operation
+        if outcome == "deferred":
+            raise WorkflowDeferredError("Still processing", 30)
+        if outcome == "attention":
+            raise WorkflowUserActionRequiredError("Reconnect")
+        if outcome == "lock_loss":
+            raise AdvisoryLockConnectionLost("Disconnected")
+
+    monkeypatch.setattr("greenlight_workflow.runtime.process_individual_publication", process)
+    runtime = WorkflowRuntime(Settings(workflow_executor_enabled=False))
+    repository = ClipRepository()
+    runtime.repository = cast(Any, repository)
+    runtime.lock = cast(Any, AcquiredLock())
+    if outcome == "lock_loss":
+        with pytest.raises(AdvisoryLockConnectionLost):
+            await runtime._run_one_if_available()
+        assert repository.active_operation
+        assert repository.finished == []
+    else:
+        assert await runtime._run_one_if_available()
+        assert not repository.active_operation
+        expected = (
+            {"delay": 30}
+            if outcome == "deferred"
+            else {"status": "user_action_required", "error": "Reconnect"}
+            if outcome == "attention"
+            else {}
+        )
+        assert repository.finished == [expected]
+    assert repository.claim_fences == []

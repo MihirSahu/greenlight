@@ -16,11 +16,15 @@ import greenlight_workflow.graph.version_4 as version_4_graph
 from greenlight_workflow.graph import (
     CURRENT_GRAPH_VERSION,
     GraphRegistry,
-    build_graph,
     execution_fence_from_config,
+)
+from greenlight_workflow.graph import (
+    build_graph as build_current_graph,
 )
 from greenlight_workflow.graph.context import WorkflowContext
 from greenlight_workflow.workflow_errors import WorkflowUserActionRequiredError
+
+build_graph = version_4_graph.build_version_4_graph
 
 
 class FenceProbeState(TypedDict):
@@ -148,10 +152,42 @@ def test_graph_registry_keeps_phase_one_runs_dispatchable() -> None:
         "1.0.0",
         "2.0.0",
         "3.0.0",
+        "4.0.0",
         CURRENT_GRAPH_VERSION,
     )
-    assert build_graph is version_4_graph.build_version_4_graph
+    from greenlight_workflow.graph.version_5 import build_version_5_graph
+
+    assert build_current_graph is build_version_5_graph
     assert version_3_graph.publisher is not version_4_graph.publisher
+
+
+@pytest.mark.asyncio
+async def test_individual_review_closes_without_batch_rendering_or_publishing() -> None:
+    graph = build_current_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": str(uuid4())}}
+    publishing = PublicationOperations()
+    context = WorkflowContext(publishing=cast(Any, publishing), execution_fence=909)
+    await graph.ainvoke(initial_state(review_complete=False), config=config, context=context)
+    assert (await graph.aget_state(config)).next == ("finalizer",)
+    result = await graph.ainvoke(
+        Command(resume={"reviewComplete": True}), config=config, context=context
+    )
+    assert result["review_complete"] is True
+    assert (await graph.aget_state(config)).next == ()
+    assert publishing.fences == []
+    assert "publisher" not in result["phase_trace"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_v4_review_can_resume_in_v5_without_replaying_media_work() -> None:
+    checkpointer = InMemorySaver()
+    config = {"configurable": {"thread_id": str(uuid4())}}
+    await build_graph(checkpointer).ainvoke(initial_state(review_complete=False), config=config)
+    graph = build_current_graph(checkpointer)
+    before = await graph.aget_state(config)
+    result = await graph.ainvoke(Command(resume={"reviewComplete": True}), config=config)
+    assert result["phase_trace"] == before.values["phase_trace"] + ["finalizer"]
+    assert (await graph.aget_state(config)).next == ()
 
 
 def test_legacy_graph_owns_frozen_node_implementations() -> None:

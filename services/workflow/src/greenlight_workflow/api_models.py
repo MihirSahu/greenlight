@@ -46,7 +46,7 @@ class UpdateWorkflowControlRequest(APIModel):
 
 
 class PublicationActionRequest(APIModel):
-    action: Literal["skip"]
+    action: Literal["skip", "retry"]
 
 
 class HealthResponse(APIModel):

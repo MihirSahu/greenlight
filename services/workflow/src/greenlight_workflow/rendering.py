@@ -111,6 +111,12 @@ class RenderingService:
     ) -> WorkflowState:
         return await self._render_next(state, execution_fence, final=True)
 
+    def for_repository(self, repository: WorkflowRepository) -> RenderingService:
+        """Share source-identity validation across separately fenced clip jobs."""
+        service = RenderingService(self._settings, repository, scene_metadata=self._scene_metadata)
+        service._validated_sources = self._validated_sources
+        return service
+
     async def render_sample(
         self,
         *,

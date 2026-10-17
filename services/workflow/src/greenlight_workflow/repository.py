@@ -186,6 +186,11 @@ class WorkflowRepository:
                            SELECT 1 FROM information_schema.columns
                             WHERE table_schema = 'public' AND table_name = 'sources'
                               AND column_name = 'file_available'
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM information_schema.columns
+                            WHERE table_schema = 'public' AND table_name = 'youtube_uploads'
+                              AND column_name = 'execution_fence'
                        ) AS healthy
                     """
                 )
@@ -1001,6 +1006,23 @@ class WorkflowRepository:
                         raise InvalidWorkflowTransitionError(
                             "A final video is not authorized for publication"
                         )
+                    if candidate["graph_version"] == "5.0.0":
+                        queued = await connection.execute(
+                            """
+                            UPDATE youtube_uploads SET final_artifact_id = %s,
+                                   status = 'ready', updated_at = now()
+                             WHERE clip_candidate_id = %s AND workflow_run_id = %s
+                               AND execution_fence = %s
+                               AND (final_artifact_id IS NULL OR final_artifact_id = %s)
+                            RETURNING id
+                            """,
+                            (artifact_id, clip_candidate_id, run_id, execution_fence, artifact_id),
+                        )
+                        if await queued.fetchone() is None:
+                            raise InvalidWorkflowTransitionError(
+                                "The individual publication lease was lost"
+                            )
+                        return artifact_id
                     if candidate["graph_version"] != "4.0.0":
                         return artifact_id
                     idempotency_key = hashlib.sha256(
@@ -1789,6 +1811,10 @@ class WorkflowRepository:
 
         cursor = await lock_connection.execute(
             """
+            WITH pending_render_runs AS (
+                SELECT DISTINCT workflow_run_id FROM youtube_uploads
+                 WHERE final_artifact_id IS NULL AND status NOT IN ('published', 'skipped')
+            )
             SELECT a.id, a.workflow_run_id, a.source_id, a.path, a.checksum,
                    a.artifact_type, a.created_at
               FROM artifacts a
@@ -1796,6 +1822,7 @@ class WorkflowRepository:
              WHERE a.retained = true
                AND a.source_id IS NOT NULL
                AND wr.status IN ('completed', 'failed')
+               AND wr.id NOT IN (SELECT workflow_run_id FROM pending_render_runs)
                AND a.created_at < now() - (%s * interval '1 day')
                AND NOT EXISTS (
                     SELECT 1
@@ -1816,6 +1843,7 @@ class WorkflowRepository:
                        AND sibling.retained = true
                        AND (
                             sibling_run.status NOT IN ('completed', 'failed')
+                            OR sibling_run.id IN (SELECT workflow_run_id FROM pending_render_runs)
                             OR sibling.created_at >= now() - (%s * interval '1 day')
                             OR EXISTS (
                                 SELECT 1 FROM clip_candidates cc
@@ -2190,12 +2218,107 @@ class WorkflowRepository:
                 SELECT id
                   FROM youtube_uploads
                  WHERE status NOT IN ('published', 'user_action_required', 'failed', 'skipped')
-                 ORDER BY ready_at ASC NULLS LAST, created_at ASC, id ASC
+                 ORDER BY created_at ASC, id ASC
                  LIMIT 1
                 """
             )
             row = await cursor.fetchone()
             return cast(UUID, row["id"]) if row else None
+
+    async def claim_individual_publication(
+        self, execution_fence: int, connection: AsyncConnection[dict[str, Any]]
+    ) -> WorkflowRunRecord | None:
+        """Claim only the head of the global approval queue under the media lock."""
+        async with connection.transaction():
+            cursor = await connection.execute(
+                """
+                SELECT yu.*, wr.source_id, wr.graph_version,
+                       (yu.ready_at IS NULL OR yu.ready_at <= now()) AS due
+                  FROM youtube_uploads yu JOIN workflow_runs wr ON wr.id = yu.workflow_run_id
+                 WHERE yu.status NOT IN ('published', 'skipped', 'failed', 'user_action_required')
+                 ORDER BY yu.created_at, yu.id LIMIT 1 FOR UPDATE OF yu
+                """
+            )
+            row = await cursor.fetchone()
+            if not row or row["graph_version"] != "5.0.0" or not row["due"]:
+                return None
+            await connection.execute(
+                "UPDATE youtube_uploads SET execution_fence = %s WHERE id = %s",
+                (execution_fence, row["id"]),
+            )
+            return {**row, "execution_fence": execution_fence}
+
+    async def finish_individual_publication_step(
+        self,
+        upload: WorkflowRunRecord,
+        *,
+        delay: int = 0,
+        error: str | None = None,
+        status: str | None = None,
+    ) -> None:
+        async with self._connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    """
+                    UPDATE youtube_uploads
+                       SET status = COALESCE(%s::upload_status, status),
+                           error = COALESCE(%s, error),
+                           response_metadata = CASE WHEN %s::text IS NOT NULL
+                               THEN response_metadata || jsonb_build_object(
+                                   'resumeStatus', CASE
+                                       WHEN status IN (
+                                           'retryable', 'user_action_required', 'failed')
+                                       THEN COALESCE(response_metadata->>'resumeStatus', CASE
+                                           WHEN youtube_video_id IS NOT NULL
+                                               THEN 'private_processing'
+                                           WHEN resumable_session_uri_ciphertext IS NOT NULL
+                                               THEN 'uploading'
+                                           WHEN final_artifact_id IS NOT NULL THEN 'ready'
+                                           ELSE 'awaiting_final_render' END)
+                                       ELSE status::text END)
+                               ELSE response_metadata END,
+                           ready_at = now() + make_interval(secs => %s),
+                           execution_fence = NULL, updated_at = now()
+                     WHERE id = %s AND execution_fence = %s
+                    RETURNING id
+                    """,
+                    (status, error, status, delay, upload["id"], upload["execution_fence"]),
+                )
+                if await cursor.fetchone() is None:
+                    raise InvalidWorkflowTransitionError("The publication lease was lost")
+
+    async def retry_youtube_upload(self, upload_id: UUID) -> WorkflowRunRecord:
+        async with self._connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    """
+                    UPDATE youtube_uploads yu
+                       SET status = CASE WHEN final_artifact_id IS NULL
+                               THEN 'awaiting_final_render' ELSE 'retryable' END::upload_status,
+                           ready_at = now(), error = NULL, execution_fence = NULL,
+                           updated_at = now()
+                      FROM workflow_runs wr
+                     WHERE yu.id = %s AND wr.id = yu.workflow_run_id AND wr.graph_version = '5.0.0'
+                       AND wr.current_node IS DISTINCT FROM 'clips_deleted'
+                       AND yu.status IN ('user_action_required', 'failed', 'retryable')
+                    RETURNING yu.workflow_run_id, wr.source_id
+                    """,
+                    (upload_id,),
+                )
+                row = await cursor.fetchone()
+                if row is None:
+                    raise InvalidWorkflowTransitionError(
+                        "This individual publication cannot be retried"
+                    )
+                await self._append_event(
+                    connection,
+                    run_id=row["workflow_run_id"],
+                    source_id=row["source_id"],
+                    event_type="youtube_publication_retry_requested",
+                    actor="operator",
+                    payload={"youtubeUploadId": str(upload_id)},
+                )
+        return await self.get_run(row["workflow_run_id"])
 
     async def claim_availability_checks(
         self,
@@ -2332,7 +2455,7 @@ class WorkflowRepository:
                     """
                     SELECT yu.id, yu.workflow_run_id, yu.clip_candidate_id,
                            wr.source_id, wr.status::text AS run_status,
-                           wr.required_action
+                           wr.required_action, wr.graph_version
                       FROM youtube_uploads yu
                       JOIN workflow_runs wr ON wr.id = yu.workflow_run_id
                      WHERE yu.id = %s
@@ -2346,6 +2469,21 @@ class WorkflowRepository:
                     raise InvalidWorkflowTransitionError(
                         "Only a terminal publication attempt can be skipped"
                     )
+                if upload.get("graph_version") == "5.0.0":
+                    await connection.execute(
+                        "UPDATE youtube_uploads SET status = 'skipped', ready_at = NULL, "
+                        "execution_fence = NULL, error = NULL, updated_at = now() WHERE id = %s",
+                        (upload_id,),
+                    )
+                    await self._append_event(
+                        connection,
+                        run_id=upload["workflow_run_id"],
+                        source_id=upload["source_id"],
+                        event_type="youtube_publication_skipped",
+                        actor="operator",
+                        payload={"youtubeUploadId": str(upload_id)},
+                    )
+                    return await self.get_run(upload["workflow_run_id"])
                 if (
                     upload["run_status"] != "user_action_required"
                     or upload["required_action"] != "retry"
