@@ -5,16 +5,27 @@ import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 
-export function PublicationRetryButton({ runId }: { runId: string }) {
+export function PublicationRetryButton({
+  runId,
+  uploadId,
+}: {
+  runId: string;
+  uploadId?: string;
+}) {
   const router = useRouter();
   const client = useQueryClient();
   const mutation = useMutation({
     mutationFn: async () => {
-      const response = await fetch(`/api/workflows/${runId}/actions`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "retry" }),
-      });
+      const response = await fetch(
+        uploadId
+          ? `/api/publications/${uploadId}/actions`
+          : `/api/workflows/${runId}/actions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "retry" }),
+        },
+      );
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as {
           detail?: string;

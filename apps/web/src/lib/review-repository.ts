@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 
 import {
   artifacts,
@@ -295,6 +296,8 @@ export async function updateCandidateReview(
         reviewRevision: clipCandidates.reviewRevision,
         metadataRevision: clipCandidates.publicationMetadataRevision,
         runStatus: workflowRuns.status,
+        graphVersion: workflowRuns.graphVersion,
+        currentNode: workflowRuns.currentNode,
       })
       .from(clipCandidates)
       .innerJoin(
@@ -310,6 +313,14 @@ export async function updateCandidateReview(
     if (current.runStatus !== "waiting_for_review") {
       throw new ReviewConflictError(
         "Review decisions are locked after the review gate closes",
+      );
+    }
+    if (
+      current.graphVersion === "5.0.0" &&
+      current.reviewStatus === "approved"
+    ) {
+      throw new ReviewConflictError(
+        "This clip is already queued for publication and is locked.",
       );
     }
 
@@ -414,6 +425,57 @@ export async function updateCandidateReview(
         publicationMetadataRevision: updated!.publicationMetadataRevision,
         publicationAuthorized: true,
       });
+      if (
+        ["4.0.0", "5.0.0"].includes(current.graphVersion) &&
+        current.currentNode === "finalizer"
+      ) {
+        // v5's review interrupt is compatible with v4 at this boundary. Preparing
+        // and reviewing the source stays separate from each clip's media work.
+        await transaction
+          .update(workflowRuns)
+          .set({ graphVersion: "5.0.0", updatedAt: new Date() })
+          .where(eq(workflowRuns.id, current.runId));
+        const approved = await transaction
+          .select({
+            id: clipCandidates.id,
+            preview: clipCandidates.approvedPreviewArtifactId,
+            checksum: clipCandidates.approvedPreviewChecksum,
+            revision: clipCandidates.publicationMetadataRevision,
+            authorizedAt: clipCandidates.publicationAuthorizedAt,
+          })
+          .from(clipCandidates)
+          .where(
+            and(
+              eq(clipCandidates.workflowRunId, current.runId),
+              eq(clipCandidates.reviewStatus, "approved"),
+              current.graphVersion === "5.0.0"
+                ? eq(clipCandidates.id, current.id)
+                : undefined,
+            ),
+          );
+        for (const clip of approved) {
+          if (!clip.preview || !clip.checksum || !clip.authorizedAt) {
+            throw new ReviewConflictError(
+              "An approved clip has no valid publication authorization.",
+            );
+          }
+          await transaction
+            .insert(youtubeUploads)
+            .values({
+              workflowRunId: current.runId,
+              clipCandidateId: clip.id,
+              status: "awaiting_final_render",
+              readyAt: clip.authorizedAt,
+              createdAt: clip.authorizedAt,
+              idempotencyKey: createHash("sha256")
+                .update(
+                  `${clip.id}:${clip.preview}:${clip.checksum}:${clip.revision}`,
+                )
+                .digest("hex"),
+            })
+            .onConflictDoNothing({ target: youtubeUploads.clipCandidateId });
+        }
+      }
       return updated!;
     }
 

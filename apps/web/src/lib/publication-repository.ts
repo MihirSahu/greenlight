@@ -24,6 +24,7 @@ export type PublicationRecord = {
   availability: ViewingAvailability | null;
   status: string;
   runStatus: string;
+  individualPublication: boolean;
   reviewAvailable: boolean;
   requiredAction: string | null;
   youtubeVideoId: string | null;
@@ -47,6 +48,7 @@ export async function listPublications(): Promise<PublicationRecord[]> {
       viewingAvailability: youtubeUploads.viewingAvailability,
       status: youtubeUploads.status,
       runStatus: workflowRuns.status,
+      graphVersion: workflowRuns.graphVersion,
       currentNode: workflowRuns.currentNode,
       requiredAction: workflowRuns.requiredAction,
       youtubeVideoId: youtubeUploads.youtubeVideoId,
@@ -66,7 +68,15 @@ export async function listPublications(): Promise<PublicationRecord[]> {
     .orderBy(desc(youtubeUploads.createdAt));
 
   return rows.map(
-    ({ hook, metadata, viewingAvailability, currentNode, ...row }) => ({
+    ({
+      hook,
+      metadata,
+      viewingAvailability,
+      currentNode,
+      graphVersion,
+      ...row
+    }) => ({
+      individualPublication: graphVersion === "5.0.0",
       reviewAvailable: currentNode !== "clips_deleted",
       availability:
         viewingAvailabilitySchema.safeParse(viewingAvailability).data ?? null,

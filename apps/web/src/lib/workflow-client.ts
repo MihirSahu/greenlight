@@ -214,11 +214,14 @@ export async function sendWorkflowAction(
   );
 }
 
-export async function skipPublication(uploadId: string): Promise<WorkflowRun> {
+export async function requestPublicationAction(
+  uploadId: string,
+  action: "skip" | "retry",
+): Promise<WorkflowRun> {
   return workflowRunSchema.parse(
     await request(`/v1/publications/${uploadId}/actions`, {
       method: "POST",
-      body: JSON.stringify({ action: "skip" }),
+      body: JSON.stringify({ action }),
     }),
   );
 }

@@ -45,6 +45,7 @@ export default async function PublicationsPage({
       .filter(
         (item) =>
           ["user_action_required", "failed"].includes(item.status) &&
+          !item.individualPublication &&
           activeRunStatuses.includes(item.runStatus),
       )
       .map((item) => item.id),
@@ -53,6 +54,7 @@ export default async function PublicationsPage({
     (item) =>
       [
         "ready",
+        "awaiting_final_render",
         "uploading",
         "private_processing",
         "ready_to_publish",
@@ -73,8 +75,19 @@ export default async function PublicationsPage({
   return (
     <main className="min-h-[calc(100vh-88px)]">
       <PublicationAutoRefresh
-        active={publications.some((item) =>
-          activeRunStatuses.includes(item.runStatus),
+        active={publications.some(
+          (item) =>
+            activeRunStatuses.includes(item.runStatus) ||
+            (item.individualPublication &&
+              [
+                "awaiting_final_render",
+                "ready",
+                "uploading",
+                "private_processing",
+                "publishing",
+                "ready_to_publish",
+                "retryable",
+              ].includes(item.status)),
         )}
       />
       <PageHeader
@@ -147,10 +160,16 @@ export default async function PublicationsPage({
                     />
                   </div>
                   {["user_action_required", "failed"].includes(item.status) &&
-                  item.runStatus === "user_action_required" &&
-                  item.requiredAction === "retry" ? (
+                  (item.individualPublication ||
+                    (item.runStatus === "user_action_required" &&
+                      item.requiredAction === "retry")) ? (
                     <>
-                      <PublicationRetryButton runId={item.runId} />
+                      <PublicationRetryButton
+                        runId={item.runId}
+                        uploadId={
+                          item.individualPublication ? item.id : undefined
+                        }
+                      />
                       <PublicationSkipButton uploadId={item.id} />
                     </>
                   ) : null}

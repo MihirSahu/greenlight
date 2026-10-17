@@ -30,7 +30,8 @@ vi.mock("@/components/publication-availability", () => ({
   PublicationAutoRefresh: () => null,
 }));
 vi.mock("@/components/publication-retry-button", () => ({
-  PublicationRetryButton: () => React.createElement("button", null, "Retry"),
+  PublicationRetryButton: ({ uploadId }: { uploadId?: string }) =>
+    React.createElement("button", { "data-upload-id": uploadId }, "Retry"),
 }));
 vi.mock("@/components/publication-skip-button", () => ({
   PublicationSkipButton: () => React.createElement("button", null, "Skip clip"),
@@ -75,6 +76,39 @@ it.each([
     } else if (!hasReviewLink) {
       expect(html).toContain("Local clips deleted");
     }
+  },
+);
+
+it.each(["waiting_for_review", "completed"])(
+  "keeps individual publication recovery available while the source is %s",
+  async (runStatus) => {
+    mocks.chain.orderBy.mockResolvedValue([
+      {
+        id: "upload-individual",
+        runId: "run-individual",
+        sourcePath: "video.mp4",
+        hook: "Clip",
+        metadata: { title: "Clip" },
+        viewingAvailability: {},
+        status: "user_action_required",
+        runStatus,
+        graphVersion: "5.0.0",
+        currentNode: "finalizer",
+        requiredAction: null,
+        error: "Reconnect YouTube",
+        youtubeVideoId: null,
+        updatedAt: new Date("2026-10-15T17:00:00Z"),
+        publishedAt: null,
+      },
+    ]);
+    const html = renderToStaticMarkup(
+      await PublicationsPage({ searchParams: Promise.resolve({}) }),
+    );
+    expect(html).toContain('data-upload-id="upload-individual"');
+    expect(html).toContain(">Retry</button>");
+    expect(html).toContain(">Skip clip</button>");
+    expect(html).toContain("Reconnect YouTube");
+    expect(html).not.toContain("Retry queued");
   },
 );
 

@@ -4,7 +4,10 @@ import { z } from "zod";
 import { publicationActionSchema } from "@greenlight/contracts";
 
 import { hasJsonContentType } from "@/lib/request-validation";
-import { skipPublication, WorkflowServiceError } from "@/lib/workflow-client";
+import {
+  requestPublicationAction,
+  WorkflowServiceError,
+} from "@/lib/workflow-client";
 
 const uploadIdSchema = z.string().uuid();
 
@@ -35,7 +38,9 @@ export async function POST(
     );
   }
   try {
-    return NextResponse.json(await skipPublication(uploadId.data));
+    return NextResponse.json(
+      await requestPublicationAction(uploadId.data, parsed.data.action),
+    );
   } catch (error) {
     const status = error instanceof WorkflowServiceError ? error.status : 503;
     return NextResponse.json(

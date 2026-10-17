@@ -139,7 +139,10 @@ export function ReviewStudio({ run }: { run: ReviewStudioRun }) {
           <PreviewPane candidate={candidate} run={run} />
           <DecisionPane
             candidate={candidate}
-            editable={editable}
+            editable={
+              editable &&
+              !(candidate.reviewStatus === "approved" && candidate.uploadStatus)
+            }
             hasUnsavedChanges={dirtyCandidateId === candidate.id}
             key={candidate.id}
             onBusyChange={updateBusyState}
@@ -497,7 +500,7 @@ function DecisionPane({
           pendingCount={run.pendingCount}
           runId={run.id}
           runStateRevision={run.stateRevision}
-          waitingForReview={editable}
+          waitingForReview={run.status === "waiting_for_review"}
         />
       </div>
     </aside>
