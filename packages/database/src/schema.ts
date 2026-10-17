@@ -391,9 +391,10 @@ export const youtubeUploads = pgTable(
     clipCandidateId: uuid("clip_candidate_id")
       .notNull()
       .references(() => clipCandidates.id, { onDelete: "restrict" }),
-    finalArtifactId: uuid("final_artifact_id")
-      .notNull()
-      .references(() => artifacts.id, { onDelete: "restrict" }),
+    finalArtifactId: uuid("final_artifact_id").references(() => artifacts.id, {
+      onDelete: "restrict",
+    }),
+    executionFence: bigint("execution_fence", { mode: "bigint" }),
     status: uploadStatus("status").notNull().default("awaiting_final_render"),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     youtubeVideoId: text("youtube_video_id"),
