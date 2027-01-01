@@ -1,6 +1,6 @@
 # Local PostgreSQL setup
 
-For local development, follow the [containerized setup](../../README.md#containerized-local-development) to run PostgreSQL, the workflow service, FFmpeg, and the web app in Docker. The [native setup](../../README.md#native-local-setup-alternative) runs the app services on macOS and can use a PostgreSQL container.
+For local development, follow the [containerized setup](../../docs/development.md#containerized-local-development) to run PostgreSQL, the workflow service, FFmpeg, and the web app in Docker. The [native setup](../../docs/development.md#native-local-setup-alternative) runs the app services on macOS and can use a PostgreSQL container.
 
 ## Native PostgreSQL alternative
 

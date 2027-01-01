@@ -1,6 +1,6 @@
 # Linux production operations
 
-Docker Compose is the Linux production packaging path. The root README documents a separate local
+Docker Compose is the Linux production packaging path. [development.md](./development.md) documents a separate local
 Compose stack and a native macOS alternative; automated tests run on the host.
 
 ## First deployment
